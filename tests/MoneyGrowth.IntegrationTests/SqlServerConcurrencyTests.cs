@@ -192,6 +192,60 @@ public sealed class SqlServerConcurrencyTests
     }
 
     [SqlServerFact]
+    public async Task ParallelSettlementGeneration_EightCallsRemainCleanAcrossFiveIterations()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        using HttpClient adminClient = await CreateUserClientAsync(factory, Roles.Admin);
+        DateOnly today = CairoPeriodResolver.CairoDate(DateTimeOffset.UtcNow);
+        DateTimeOffset fixtureNow = CairoPeriodResolver
+            .ResolveInclusiveDates(today, today)
+            .Start
+            .AddMinutes(1);
+
+        for (int iteration = 0; iteration < 5; iteration++)
+        {
+            SettlementFixture fixture =
+                await CreateSettlementFixtureAsync(factory, fixtureNow);
+            var request = new GenerateSettlementRequest(fixture.ProviderId, today, today);
+            HttpResponseMessage[] responses = await Task.WhenAll(
+                Enumerable.Range(0, 8)
+                    .Select(_ => adminClient.PostAsJsonAsync(
+                        "/api/admin/settlements/generate",
+                        request)));
+
+            string diagnostics = await DescribeResponsesAsync(responses);
+            Assert.True(
+                responses.Count(response =>
+                    response.StatusCode == HttpStatusCode.Created) == 1,
+                diagnostics);
+            Assert.True(
+                responses.Count(response =>
+                    response.StatusCode == HttpStatusCode.Conflict) == 7,
+                diagnostics);
+            Assert.True(
+                responses.All(response =>
+                    response.StatusCode != HttpStatusCode.InternalServerError),
+                diagnostics);
+
+            using IServiceScope scope = factory.Services.CreateScope();
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.Settlements.CountAsync(item =>
+                item.ProviderId == fixture.ProviderId &&
+                !item.IsDeleted));
+            Assert.Equal(1, await db.SettlementLines.CountAsync(line =>
+                line.Kind == SettlementLineKind.Redemption &&
+                line.RedemptionId == fixture.RedemptionId &&
+                !line.Settlement.IsDeleted));
+
+            foreach (HttpResponseMessage response in responses)
+            {
+                response.Dispose();
+            }
+        }
+    }
+
+    [SqlServerFact]
     public async Task ParallelActivation_CreatesBalancesAndPurchaseLedgerOnce()
     {
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();

@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
 using MoneyGrowth.Api.Features.Notifications;
@@ -150,6 +151,22 @@ public sealed class RedemptionReversalService(
         {
             metrics.RecordConcurrencyConflict();
             throw new ConflictException("The redemption or one of its balances changed during reversal.");
+        }
+        catch (Exception exception) when (
+            DatabaseExceptionClassifier.IsTransientOrConflict(exception))
+        {
+            metrics.RecordConcurrencyConflict();
+            if (DatabaseExceptionClassifier.IsDeadlock(exception))
+            {
+                throw new ServiceUnavailableException(
+                    "Redemption reversal is temporarily unavailable. Retry later.",
+                    "redemption_reversal_unavailable",
+                    1);
+            }
+
+            throw new ConflictException(
+                "The redemption conflicted with another update.",
+                "redemption_reversal_conflict");
         }
     }
 

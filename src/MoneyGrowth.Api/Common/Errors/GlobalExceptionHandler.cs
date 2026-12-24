@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Observability;
 
 namespace MoneyGrowth.Api.Common.Errors;
@@ -46,11 +47,13 @@ public sealed class GlobalExceptionHandler(
             default:
                 status = StatusCodes.Status500InternalServerError;
                 title = "An unexpected error occurred";
-                detail = environment.IsDevelopment() ||
-                    environment.IsEnvironment("Testing")
-                        ? exception.ToString()
-                        : null;
-                logger.LogError(exception, "Unhandled exception.");
+                detail = environment.IsDevelopment() ? exception.ToString() : null;
+                logger.LogError(
+                    exception,
+                    "Unhandled exception. ExceptionType={ExceptionType} SqlErrorNumber={SqlErrorNumber} CorrelationId={CorrelationId}",
+                    exception.GetType().FullName,
+                    DatabaseExceptionClassifier.GetSqlErrorNumber(exception),
+                    httpContext.TraceIdentifier);
                 break;
         }
 
@@ -64,6 +67,18 @@ public sealed class GlobalExceptionHandler(
             Instance = httpContext.Request.Path
         };
         problemDetails.Extensions["correlationId"] = httpContext.TraceIdentifier;
+        if (exception is AppException handledException)
+        {
+            if (handledException.Code is { } code)
+            {
+                problemDetails.Extensions["code"] = code;
+            }
+
+            if (handledException.RetryAfterSeconds is { } retryAfterSeconds)
+            {
+                httpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString();
+            }
+        }
 
         return await problemDetailsService.TryWriteAsync(new ProblemDetailsContext
         {

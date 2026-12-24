@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
 using MoneyGrowth.Api.Domain;
@@ -326,28 +327,48 @@ public sealed class RedemptionService(
 
                 await Task.Delay(TimeSpan.FromMilliseconds(20 * (attempt + 1)), ct);
             }
-            catch (DbUpdateException exception) when (IsDatabaseConcurrencyConflict(exception))
+            catch (DbUpdateException exception) when (
+                DatabaseExceptionClassifier.IsTransientOrConflict(exception))
             {
                 metrics.RecordConcurrencyConflict();
                 db.ChangeTracker.Clear();
                 if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
                     metrics.RecordRedemptionFailed("concurrency_conflict");
+                    if (DatabaseExceptionClassifier.IsDeadlock(exception))
+                    {
+                        throw new ServiceUnavailableException(
+                            "Redemption confirmation is temporarily unavailable. Retry later.",
+                            "redemption_confirmation_unavailable",
+                            1);
+                    }
+
                     throw new ConflictException(
-                        "The redemption conflicted with another update. Please scan a new QR token and try again.");
+                        "The redemption conflicted with another update. Please scan a new QR token and try again.",
+                        "redemption_confirmation_conflict");
                 }
 
                 await Task.Delay(TimeSpan.FromMilliseconds(20 * (attempt + 1)), ct);
             }
-            catch (DbException exception) when (IsDatabaseConcurrencyConflict(exception))
+            catch (DbException exception) when (
+                DatabaseExceptionClassifier.IsTransientOrConflict(exception))
             {
                 metrics.RecordConcurrencyConflict();
                 db.ChangeTracker.Clear();
                 if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
                     metrics.RecordRedemptionFailed("concurrency_conflict");
+                    if (DatabaseExceptionClassifier.IsDeadlock(exception))
+                    {
+                        throw new ServiceUnavailableException(
+                            "Redemption confirmation is temporarily unavailable. Retry later.",
+                            "redemption_confirmation_unavailable",
+                            1);
+                    }
+
                     throw new ConflictException(
-                        "The redemption conflicted with another update. Please scan a new QR token and try again.");
+                        "The redemption conflicted with another update. Please scan a new QR token and try again.",
+                        "redemption_confirmation_conflict");
                 }
 
                 await Task.Delay(TimeSpan.FromMilliseconds(20 * (attempt + 1)), ct);
@@ -690,19 +711,6 @@ public sealed class RedemptionService(
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
-
-    private static bool IsDatabaseConcurrencyConflict(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is DbException databaseException && databaseException.ErrorCode is 5 or 6)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     private sealed record CashierContext(Branch Branch, Provider Provider);
     private sealed record RedemptionPlanningResult(

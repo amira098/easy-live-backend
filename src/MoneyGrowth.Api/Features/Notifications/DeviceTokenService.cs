@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MoneyGrowth.Api.Common.DatabaseCommands;
+using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Domain;
 using MoneyGrowth.Api.Persistence;
 
@@ -69,9 +71,25 @@ public sealed class DeviceTokenService(
                 return;
             }
             catch (DbUpdateException exception) when (
-                attempt == 0 && DatabaseConstraintErrors.IsUniqueViolation(exception))
+                DatabaseExceptionClassifier.IsTransientOrConflict(exception))
             {
                 db.ChangeTracker.Clear();
+                if (attempt == 0)
+                {
+                    continue;
+                }
+
+                if (DatabaseExceptionClassifier.IsDeadlock(exception))
+                {
+                    throw new ServiceUnavailableException(
+                        "Device token registration is temporarily unavailable. Retry later.",
+                        "device_token_registration_unavailable",
+                        1);
+                }
+
+                throw new ConflictException(
+                    "The device token conflicted with another registration.",
+                    "device_token_registration_conflict");
             }
         }
 
@@ -86,27 +104,5 @@ public sealed class DeviceTokenService(
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(device => device.IsActive, false),
                 ct);
-    }
-}
-
-internal static class DatabaseConstraintErrors
-{
-    public static bool IsUniqueViolation(DbUpdateException exception)
-    {
-        for (Exception? inner = exception; inner is not null; inner = inner.InnerException)
-        {
-            if (inner is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
-            {
-                return true;
-            }
-
-            if (inner.GetType().FullName == "Microsoft.Data.Sqlite.SqliteException" &&
-                inner.Message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

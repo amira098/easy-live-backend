@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Observability;
 using MoneyGrowth.Api.Domain;
 using MoneyGrowth.Api.Features.Notifications;
@@ -232,9 +233,14 @@ public sealed class ExpiringCardNotificationJob(
             await transaction.CommitAsync(ct);
             return notificationId;
         }
-        catch (DbUpdateException exception) when (DatabaseConstraintErrors.IsUniqueViolation(exception))
+        catch (DbUpdateException exception) when (
+            DatabaseExceptionClassifier.IsTransientOrConflict(exception))
         {
             await transaction.RollbackAsync(ct);
+            logger.LogWarning(
+                exception,
+                "Expiry notification write conflicted. IsDeadlock={IsDeadlock}",
+                DatabaseExceptionClassifier.IsDeadlock(exception));
             return null;
         }
     }

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
 using MoneyGrowth.Api.Common.Pagination;
@@ -19,6 +20,8 @@ public sealed class SettlementService(
     MoneyGrowthMetrics metrics,
     INotificationDeliveryService notificationDelivery) : ISettlementService
 {
+    private const int MaximumConcurrencyAttempts = 3;
+
     public async Task<SettlementResponse> GenerateAsync(
         Guid adminUserId,
         GenerateSettlementRequest request,
@@ -29,160 +32,189 @@ public sealed class SettlementService(
             request.PeriodEnd);
         IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
 
-        try
+        for (int attempt = 0; attempt < MaximumConcurrencyAttempts; attempt++)
         {
-            return await strategy.ExecuteAsync(async () =>
+            try
             {
+                return await strategy.ExecuteAsync(async () =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using IDbContextTransaction transaction =
+                        await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                    await SqlServerApplicationLock.AcquireAsync(db, request.ProviderId, ct);
+
+                    Provider? provider = await db.Providers.AsNoTracking()
+                        .FirstOrDefaultAsync(item => item.Id == request.ProviderId, ct);
+                    if (provider is null)
+                    {
+                        throw new NotFoundException("The provider was not found.");
+                    }
+
+                    List<Settlement> existingSettlements = await db.Settlements
+                        .AsNoTracking()
+                        .Where(settlement =>
+                            settlement.ProviderId == provider.Id &&
+                            !settlement.IsDeleted)
+                        .ToListAsync(ct);
+                    if (existingSettlements.Any(existing => SettlementPeriodPolicy.Overlaps(
+                        new UtcPeriod(existing.PeriodStartUtc, existing.PeriodEndUtc),
+                        period)))
+                    {
+                        throw new ConflictException(
+                            "A non-deleted settlement already covers part of this provider period.",
+                            "settlement_generation_conflict");
+                    }
+
+                    HashSet<Guid> settledRedemptionIds = await db.SettlementLines
+                        .AsNoTracking()
+                        .Where(line => line.Kind == SettlementLineKind.Redemption)
+                        .Select(line => line.RedemptionId)
+                        .ToHashSetAsync(ct);
+
+                    List<Redemption> completedRedemptions = await db.Redemptions
+                        .AsNoTracking()
+                        .Include(redemption => redemption.Lines)
+                        .Where(redemption =>
+                            redemption.ProviderId == provider.Id &&
+                            redemption.Status == RedemptionStatus.Completed)
+                        .ToListAsync(ct);
+                    Redemption[] eligibleRedemptions = completedRedemptions
+                        .Where(redemption =>
+                            !settledRedemptionIds.Contains(redemption.Id) &&
+                            SettlementPeriodPolicy.IncludesRedemption(
+                                redemption.Status,
+                                redemption.CreatedAt,
+                                period))
+                        .ToArray();
+
+                    HashSet<Guid> approvedRedemptionIds = await db.SettlementLines
+                        .AsNoTracking()
+                        .Where(line =>
+                            line.Kind == SettlementLineKind.Redemption &&
+                            line.Settlement.ProviderId == provider.Id &&
+                            !line.Settlement.IsDeleted &&
+                            (line.Settlement.Status == SettlementStatus.Approved ||
+                             line.Settlement.Status == SettlementStatus.Paid))
+                        .Select(line => line.RedemptionId)
+                        .ToHashSetAsync(ct);
+                    HashSet<Guid> adjustedRedemptionIds = await db.SettlementLines
+                        .AsNoTracking()
+                        .Where(line =>
+                            line.Kind == SettlementLineKind.ReversalAdjustment &&
+                            line.Settlement.ProviderId == provider.Id &&
+                            !line.Settlement.IsDeleted)
+                        .Select(line => line.RedemptionId)
+                        .ToHashSetAsync(ct);
+                    DateTimeOffset now = timeProvider.GetUtcNow();
+                    List<Redemption> reversedRedemptions = await db.Redemptions
+                        .AsNoTracking()
+                        .Include(redemption => redemption.Lines)
+                        .Where(redemption =>
+                            redemption.ProviderId == provider.Id &&
+                            redemption.Status == RedemptionStatus.Reversed)
+                        .ToListAsync(ct);
+                    Redemption[] adjustmentCandidates = reversedRedemptions
+                        .Where(redemption =>
+                            redemption.ReversedAt is { } reversedAt &&
+                            reversedAt <= now &&
+                            approvedRedemptionIds.Contains(redemption.Id) &&
+                            !adjustedRedemptionIds.Contains(redemption.Id))
+                        .ToArray();
+
+                    var settlement = new Settlement
+                    {
+                        ProviderId = provider.Id,
+                        CreatedAt = now,
+                        PeriodStart = request.PeriodStart,
+                        PeriodEnd = request.PeriodEnd,
+                        PeriodStartUtc = period.Start,
+                        PeriodEndUtc = period.End,
+                        Status = SettlementStatus.Draft
+                    };
+                    foreach (Redemption redemption in eligibleRedemptions)
+                    {
+                        decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
+                        SettlementLineAmounts amounts = SettlementMath.CalculateLine(
+                            amount,
+                            redemption.CommissionPercentSnapshot);
+                        settlement.Lines.Add(new SettlementLine
+                        {
+                            Kind = SettlementLineKind.Redemption,
+                            RedemptionId = redemption.Id,
+                            Amount = amounts.Amount,
+                            CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
+                            CommissionAmount = amounts.CommissionAmount,
+                            NetAmount = amounts.NetAmount
+                        });
+                    }
+
+                    foreach (Redemption redemption in adjustmentCandidates)
+                    {
+                        decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
+                        SettlementLineAmounts amounts = SettlementMath.CalculateLine(
+                            -amount,
+                            redemption.CommissionPercentSnapshot);
+                        settlement.Lines.Add(new SettlementLine
+                        {
+                            Kind = SettlementLineKind.ReversalAdjustment,
+                            RedemptionId = redemption.Id,
+                            Amount = amounts.Amount,
+                            CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
+                            CommissionAmount = amounts.CommissionAmount,
+                            NetAmount = amounts.NetAmount,
+                            ReversalReason = redemption.ReversalReason
+                        });
+                    }
+
+                    RecalculateTotals(settlement);
+                    db.Settlements.Add(settlement);
+                    db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                        adminUserId,
+                        "SettlementGenerated",
+                        nameof(Settlement),
+                        settlement.Id,
+                        Snapshot(settlement, provider.Name)));
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return SettlementResponseMapper.Map(settlement, provider.Name);
+                });
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                metrics.RecordConcurrencyConflict();
+                throw new ConflictException(
+                    "The settlement changed during generation; retry the request.",
+                    "settlement_generation_conflict");
+            }
+            catch (Exception exception) when (
+                DatabaseExceptionClassifier.IsTransientOrConflict(exception))
+            {
+                metrics.RecordConcurrencyConflict();
                 db.ChangeTracker.Clear();
-                await using IDbContextTransaction transaction =
-                    await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-
-                Provider? provider = await db.Providers.AsNoTracking()
-                    .FirstOrDefaultAsync(item => item.Id == request.ProviderId, ct);
-                if (provider is null)
+                if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
-                    throw new NotFoundException("The provider was not found.");
-                }
+                    if (DatabaseExceptionClassifier.IsDeadlock(exception))
+                    {
+                        throw new ServiceUnavailableException(
+                            "Settlement generation is temporarily unavailable. Retry later.",
+                            "settlement_generation_unavailable",
+                            1);
+                    }
 
-                List<Settlement> existingSettlements = await db.Settlements
-                    .AsNoTracking()
-                    .Where(settlement =>
-                        settlement.ProviderId == provider.Id &&
-                        !settlement.IsDeleted)
-                    .ToListAsync(ct);
-                if (existingSettlements.Any(existing => SettlementPeriodPolicy.Overlaps(
-                    new UtcPeriod(existing.PeriodStartUtc, existing.PeriodEndUtc),
-                    period)))
-                {
                     throw new ConflictException(
-                        "A non-deleted settlement already covers part of this provider period.");
+                        "A live settlement line already exists for this provider period.",
+                        "settlement_generation_conflict");
                 }
 
-                HashSet<Guid> settledRedemptionIds = await db.SettlementLines
-                    .AsNoTracking()
-                    .Where(line => line.Kind == SettlementLineKind.Redemption)
-                    .Select(line => line.RedemptionId)
-                    .ToHashSetAsync(ct);
-
-                List<Redemption> completedRedemptions = await db.Redemptions
-                    .AsNoTracking()
-                    .Include(redemption => redemption.Lines)
-                    .Where(redemption =>
-                        redemption.ProviderId == provider.Id &&
-                        redemption.Status == RedemptionStatus.Completed)
-                    .ToListAsync(ct);
-                Redemption[] eligibleRedemptions = completedRedemptions
-                    .Where(redemption =>
-                        !settledRedemptionIds.Contains(redemption.Id) &&
-                        SettlementPeriodPolicy.IncludesRedemption(
-                            redemption.Status,
-                            redemption.CreatedAt,
-                            period))
-                    .ToArray();
-
-                HashSet<Guid> approvedRedemptionIds = await db.SettlementLines
-                    .AsNoTracking()
-                    .Where(line =>
-                        line.Kind == SettlementLineKind.Redemption &&
-                        line.Settlement.ProviderId == provider.Id &&
-                        !line.Settlement.IsDeleted &&
-                        (line.Settlement.Status == SettlementStatus.Approved ||
-                         line.Settlement.Status == SettlementStatus.Paid))
-                    .Select(line => line.RedemptionId)
-                    .ToHashSetAsync(ct);
-                HashSet<Guid> adjustedRedemptionIds = await db.SettlementLines
-                    .AsNoTracking()
-                    .Where(line =>
-                        line.Kind == SettlementLineKind.ReversalAdjustment &&
-                        line.Settlement.ProviderId == provider.Id &&
-                        !line.Settlement.IsDeleted)
-                    .Select(line => line.RedemptionId)
-                    .ToHashSetAsync(ct);
-                DateTimeOffset now = timeProvider.GetUtcNow();
-                List<Redemption> reversedRedemptions = await db.Redemptions
-                    .AsNoTracking()
-                    .Include(redemption => redemption.Lines)
-                    .Where(redemption =>
-                        redemption.ProviderId == provider.Id &&
-                        redemption.Status == RedemptionStatus.Reversed)
-                    .ToListAsync(ct);
-                Redemption[] adjustmentCandidates = reversedRedemptions
-                    .Where(redemption =>
-                        redemption.ReversedAt is { } reversedAt &&
-                        reversedAt <= now &&
-                        approvedRedemptionIds.Contains(redemption.Id) &&
-                        !adjustedRedemptionIds.Contains(redemption.Id))
-                    .ToArray();
-
-                var settlement = new Settlement
-                {
-                    ProviderId = provider.Id,
-                    CreatedAt = now,
-                    PeriodStart = request.PeriodStart,
-                    PeriodEnd = request.PeriodEnd,
-                    PeriodStartUtc = period.Start,
-                    PeriodEndUtc = period.End,
-                    Status = SettlementStatus.Draft
-                };
-                foreach (Redemption redemption in eligibleRedemptions)
-                {
-                    decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
-                    SettlementLineAmounts amounts = SettlementMath.CalculateLine(
-                        amount,
-                        redemption.CommissionPercentSnapshot);
-                    settlement.Lines.Add(new SettlementLine
-                    {
-                        Kind = SettlementLineKind.Redemption,
-                        RedemptionId = redemption.Id,
-                        Amount = amounts.Amount,
-                        CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
-                        CommissionAmount = amounts.CommissionAmount,
-                        NetAmount = amounts.NetAmount
-                    });
-                }
-
-                foreach (Redemption redemption in adjustmentCandidates)
-                {
-                    decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
-                    SettlementLineAmounts amounts = SettlementMath.CalculateLine(
-                        -amount,
-                        redemption.CommissionPercentSnapshot);
-                    settlement.Lines.Add(new SettlementLine
-                    {
-                        Kind = SettlementLineKind.ReversalAdjustment,
-                        RedemptionId = redemption.Id,
-                        Amount = amounts.Amount,
-                        CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
-                        CommissionAmount = amounts.CommissionAmount,
-                        NetAmount = amounts.NetAmount,
-                        ReversalReason = redemption.ReversalReason
-                    });
-                }
-
-                RecalculateTotals(settlement);
-                db.Settlements.Add(settlement);
-                db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-                    adminUserId,
-                    "SettlementGenerated",
-                    nameof(Settlement),
-                    settlement.Id,
-                    Snapshot(settlement, provider.Name)));
-                await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-                return SettlementResponseMapper.Map(settlement, provider.Name);
-            });
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(Random.Shared.Next(10, 50)),
+                    ct);
+            }
         }
-        catch (DbUpdateConcurrencyException)
-        {
-            metrics.RecordConcurrencyConflict();
-            throw new ConflictException("The settlement changed during generation; retry the request.");
-        }
-        catch (DbUpdateException exception) when (DatabaseConstraintErrors.IsUniqueViolation(exception))
-        {
-            metrics.RecordConcurrencyConflict();
-            throw new ConflictException(
-                "A live settlement line already exists for this provider period.");
-        }
+
+        throw new ConflictException(
+            "The settlement generation conflicted with another request.",
+            "settlement_generation_conflict");
     }
 
     public async Task<PagedResult<SettlementResponse>> GetAllAsync(
@@ -429,6 +461,22 @@ public sealed class SettlementService(
         {
             metrics.RecordConcurrencyConflict();
             throw new ConflictException("The settlement changed during the status transition.");
+        }
+        catch (Exception exception) when (
+            DatabaseExceptionClassifier.IsTransientOrConflict(exception))
+        {
+            metrics.RecordConcurrencyConflict();
+            if (DatabaseExceptionClassifier.IsDeadlock(exception))
+            {
+                throw new ServiceUnavailableException(
+                    "The settlement update is temporarily unavailable. Retry later.",
+                    "settlement_update_unavailable",
+                    1);
+            }
+
+            throw new ConflictException(
+                "The settlement conflicted with another update.",
+                "settlement_update_conflict");
         }
     }
 
