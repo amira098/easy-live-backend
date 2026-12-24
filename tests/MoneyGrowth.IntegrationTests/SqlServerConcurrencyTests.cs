@@ -137,19 +137,43 @@ public sealed class SqlServerConcurrencyTests
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
         using var factory = new SqlServerApiFactory(database.ConnectionString);
         using HttpClient adminClient = await CreateUserClientAsync(factory, Roles.Admin);
-        SettlementFixture fixture = await CreateSettlementFixtureAsync(factory);
         DateOnly today = CairoPeriodResolver.CairoDate(DateTimeOffset.UtcNow);
+        DateTimeOffset fixtureNow = CairoPeriodResolver
+            .ResolveInclusiveDates(today, today)
+            .Start
+            .AddMinutes(1);
+        SettlementFixture controlFixture =
+            await CreateSettlementFixtureAsync(factory, fixtureNow);
+        var controlRequest = new GenerateSettlementRequest(controlFixture.ProviderId, today, today);
+        HttpResponseMessage controlResponse = await adminClient.PostAsJsonAsync(
+            "/api/admin/settlements/generate",
+            controlRequest);
+        string controlDiagnostics = await DescribeResponsesAsync(controlResponse);
+        Assert.True(
+            controlResponse.StatusCode == HttpStatusCode.Created,
+            controlDiagnostics);
+        controlResponse.Dispose();
+
+        SettlementFixture fixture =
+            await CreateSettlementFixtureAsync(factory, fixtureNow);
         var request = new GenerateSettlementRequest(fixture.ProviderId, today, today);
         HttpResponseMessage[] responses = await Task.WhenAll(
             adminClient.PostAsJsonAsync("/api/admin/settlements/generate", request),
             adminClient.PostAsJsonAsync("/api/admin/settlements/generate", request));
 
-        Assert.Equal(1, responses.Count(response =>
-            response.StatusCode == HttpStatusCode.Created));
-        Assert.Equal(1, responses.Count(response =>
-            response.StatusCode == HttpStatusCode.Conflict));
+        string diagnostics = await DescribeResponsesAsync(responses);
+        Assert.True(
+            responses.Count(response =>
+                response.StatusCode == HttpStatusCode.Created) == 1,
+            diagnostics);
+        Assert.True(
+            responses.Count(response =>
+                response.StatusCode == HttpStatusCode.Conflict) == 1,
+            diagnostics);
         Assert.All(responses, response =>
-            Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode));
+            Assert.True(
+                response.StatusCode != HttpStatusCode.InternalServerError,
+                diagnostics));
 
         using IServiceScope scope = factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -203,6 +227,16 @@ public sealed class SqlServerConcurrencyTests
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
         using var factory = new SqlServerApiFactory(database.ConnectionString);
         using HttpClient adminClient = await CreateUserClientAsync(factory, Roles.Admin);
+        ReversalFixture controlFixture = await CreateReversalFixtureAsync(factory);
+        HttpResponseMessage controlResponse = await adminClient.PostAsJsonAsync(
+            $"/api/admin/redemptions/{controlFixture.RedemptionId}/reverse",
+            new ReverseRedemptionRequest("Sequential reversal control"));
+        string controlDiagnostics = await DescribeResponsesAsync(controlResponse);
+        Assert.True(
+            controlResponse.StatusCode == HttpStatusCode.OK,
+            controlDiagnostics);
+        controlResponse.Dispose();
+
         ReversalFixture fixture = await CreateReversalFixtureAsync(factory);
         HttpResponseMessage[] responses = await Task.WhenAll(
             adminClient.PostAsJsonAsync(
@@ -212,12 +246,19 @@ public sealed class SqlServerConcurrencyTests
                 $"/api/admin/redemptions/{fixture.RedemptionId}/reverse",
                 new ReverseRedemptionRequest("Parallel reversal")));
 
-        Assert.Equal(1, responses.Count(response =>
-            response.StatusCode == HttpStatusCode.OK));
-        Assert.Equal(1, responses.Count(response =>
-            response.StatusCode == HttpStatusCode.Conflict));
+        string diagnostics = await DescribeResponsesAsync(responses);
+        Assert.True(
+            responses.Count(response =>
+                response.StatusCode == HttpStatusCode.OK) == 1,
+            diagnostics);
+        Assert.True(
+            responses.Count(response =>
+                response.StatusCode == HttpStatusCode.Conflict) == 1,
+            diagnostics);
         Assert.All(responses, response =>
-            Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode));
+            Assert.True(
+                response.StatusCode != HttpStatusCode.InternalServerError,
+                diagnostics));
 
         using IServiceScope scope = factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -376,7 +417,8 @@ public sealed class SqlServerConcurrencyTests
     }
 
     private static async Task<SettlementFixture> CreateSettlementFixtureAsync(
-        SqlServerApiFactory factory)
+        SqlServerApiFactory factory,
+        DateTimeOffset now)
     {
         using HttpClient customerClient = await CreateUserClientAsync(factory, Roles.User);
         Guid customerId = GetUserId(customerClient);
@@ -386,8 +428,6 @@ public sealed class SqlServerConcurrencyTests
         Guid itemId = Guid.CreateVersion7();
         Guid balanceId = Guid.CreateVersion7();
         Guid redemptionId = Guid.CreateVersion7();
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-
         using IServiceScope scope = factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var category = new Category
@@ -657,6 +697,42 @@ public sealed class SqlServerConcurrencyTests
         Assert.NotNull(token);
         response.Dispose();
         return token;
+    }
+
+    private static async Task<string> DescribeResponsesAsync(
+        params HttpResponseMessage[] responses)
+    {
+        string[] descriptions = await Task.WhenAll(responses.Select(
+            async (response, index) =>
+            {
+                string body = await response.Content.ReadAsStringAsync();
+                string code = ReadProblemDetail(body, "code");
+                string title = ReadProblemDetail(body, "title");
+                string detail = ReadProblemDetail(body, "detail");
+                return $"call {index}: status={(int)response.StatusCode}; code={code}; " +
+                       $"title={title}; detail={detail}; body={body}";
+            }));
+        return string.Join(" | ", descriptions);
+    }
+
+    private static string ReadProblemDetail(string body, string propertyName)
+    {
+        if (!body.TrimStart().StartsWith('{'))
+        {
+            return "<none>";
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            return document.RootElement.TryGetProperty(propertyName, out JsonElement property)
+                ? property.ToString()
+                : "<none>";
+        }
+        catch (JsonException)
+        {
+            return "<invalid-json>";
+        }
     }
 
     private static ConfirmRedemptionRequest ConfirmRequest(
