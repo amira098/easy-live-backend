@@ -46,7 +46,10 @@ public sealed class GlobalExceptionHandler(
             default:
                 status = StatusCodes.Status500InternalServerError;
                 title = "An unexpected error occurred";
-                detail = environment.IsDevelopment() ? exception.ToString() : null;
+                detail = environment.IsDevelopment() ||
+                    environment.IsEnvironment("Testing")
+                        ? exception.ToString()
+                        : null;
                 logger.LogError(exception, "Unhandled exception.");
                 break;
         }
