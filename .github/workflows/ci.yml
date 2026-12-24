@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore MoneyGrowth.slnx
+
+      - name: Check vulnerable packages
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/package-vulnerabilities.txt"
+          dotnet list MoneyGrowth.slnx package --vulnerable --include-transitive 2>&1 | tee "$report"
+          if grep -Eiq '(^|[[:space:]])(Critical|High|Moderate|Low)([[:space:]]|$)' "$report"; then
+            echo "NuGet vulnerability findings must be resolved."
+            exit 1
+          fi
+
+      - name: Build with warnings as errors
+        run: dotnet build MoneyGrowth.slnx --no-restore -warnaserror
+
+      - name: Unit tests
+        run: dotnet test tests/MoneyGrowth.UnitTests/MoneyGrowth.UnitTests.csproj --no-build
+
+      - name: Integration tests
+        run: dotnet test tests/MoneyGrowth.IntegrationTests/MoneyGrowth.IntegrationTests.csproj --no-build
+
+      - name: SQL Server Testcontainers tests
+        env:
+          RUN_SQLSERVER_TESTS: "true"
+        shell: bash
+        run: |
+          result_dir="$RUNNER_TEMP/sqlserver-results"
+          mkdir -p "$result_dir"
+          dotnet test tests/MoneyGrowth.IntegrationTests/MoneyGrowth.IntegrationTests.csproj \
+            --no-build \
+            --filter "FullyQualifiedName~SqlServer" \
+            --logger "trx;LogFileName=sqlserver.trx" \
+            --results-directory "$result_dir"
+          python - "$result_dir/sqlserver.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = sys.argv[1]
+          root = ET.parse(path).getroot()
+          counters = next(
+              element for element in root.iter()
+              if element.tag.endswith("Counters"))
+          executed = int(counters.attrib.get("executed", "0"))
+          total = int(counters.attrib.get("total", "0"))
+          print(f"SQL Server test result count: total={total}, executed={executed}")
+          if executed == 0:
+              raise SystemExit("No SQL Server tests executed.")
+          PY
+
+      - name: Restore local tools
+        run: dotnet tool restore
+
+      - name: Check EF model has a migration
+        run: dotnet ef migrations has-pending-model-changes --project src/MoneyGrowth.Api --no-build

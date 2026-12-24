@@ -1,0 +1,86 @@
+@baseUrl = https://localhost:5001
+@adminToken = replace-with-admin-jwt
+@userId = 00000000-0000-7000-8000-000000000101
+@sectionId = 00000000-0000-7000-8000-000000000102
+
+### Dashboard summary
+GET {{baseUrl}}/api/admin/dashboard?from=2026-06-01&to=2026-06-30
+Authorization: Bearer {{adminToken}}
+
+### List dashboard sections, including disabled sections
+GET {{baseUrl}}/api/admin/dashboard/sections?includeDisabled=true
+Authorization: Bearer {{adminToken}}
+
+### Edit a dashboard section
+PUT {{baseUrl}}/api/admin/dashboard/sections/{{sectionId}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "title": "Outstanding balances",
+  "titleAr": "الأرصدة المتبقية",
+  "isEnabled": true,
+  "sortOrder": 50
+}
+
+### Sales report JSON
+GET {{baseUrl}}/api/admin/reports/sales?from=2026-06-01&to=2026-06-30&page=1&pageSize=50&format=json
+Authorization: Bearer {{adminToken}}
+
+### Sales report CSV
+GET {{baseUrl}}/api/admin/reports/sales?from=2026-06-01&to=2026-06-30&format=csv
+Authorization: Bearer {{adminToken}}
+
+### Redemptions report
+GET {{baseUrl}}/api/admin/reports/redemptions?from=2026-06-01&to=2026-06-30&includeReversed=false&format=json
+Authorization: Bearer {{adminToken}}
+
+### Balances report
+GET {{baseUrl}}/api/admin/reports/balances?kind=GoodsCredit&categoryId=00000000-0000-7000-8000-000000000103&minAmount=10.00&format=json
+Authorization: Bearer {{adminToken}}
+
+### Expiring cards report
+GET {{baseUrl}}/api/admin/reports/expiring-cards?days=30&format=json
+Authorization: Bearer {{adminToken}}
+
+### Settlements summary
+GET {{baseUrl}}/api/admin/reports/settlements-summary?from=2026-06-01&to=2026-06-30&status=Approved&format=json
+Authorization: Bearer {{adminToken}}
+
+### Search users
+GET {{baseUrl}}/api/admin/users?search=amira&role=User&isActive=true&page=1&pageSize=50
+Authorization: Bearer {{adminToken}}
+
+### Get a user profile
+GET {{baseUrl}}/api/admin/users/{{userId}}
+Authorization: Bearer {{adminToken}}
+
+### Disable a user
+POST {{baseUrl}}/api/admin/users/{{userId}}/disable
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "reason": "Account requested to be disabled"
+}
+
+### Enable a user
+POST {{baseUrl}}/api/admin/users/{{userId}}/enable
+Authorization: Bearer {{adminToken}}
+
+### Replace assignable user roles
+POST {{baseUrl}}/api/admin/users/{{userId}}/roles
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "roles": ["User"]
+}
+
+### Get a user's ledger
+GET {{baseUrl}}/api/admin/users/{{userId}}/ledger?page=1&pageSize=50
+Authorization: Bearer {{adminToken}}
+
+### Search audit entries
+GET {{baseUrl}}/api/admin/audit-logs?action=UserDisabled&from=2026-06-01&to=2026-06-30&page=1&pageSize=50
+Authorization: Bearer {{adminToken}}

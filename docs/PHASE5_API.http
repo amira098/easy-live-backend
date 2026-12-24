@@ -1,0 +1,63 @@
+@baseUrl = http://localhost:5080
+@userToken = replace-with-user-jwt
+@cashierToken = replace-with-cashier-jwt
+@qr = one-time-random-token-value
+@itemId = d7787469-c620-465a-a74f-2574b36b6b32
+@idempotencyKey = branch-checkout-20260101-00042
+
+### User: create a QR token
+POST {{baseUrl}}/api/redemptions/qr
+Authorization: Bearer {{userToken}}
+
+### User: poll token status
+GET {{baseUrl}}/api/redemptions/qr/f0467b30-5f6b-4e31-bd86-73a461db596b/status
+Authorization: Bearer {{userToken}}
+
+### Cashier: scan QR
+POST {{baseUrl}}/api/provider/redemptions/scan
+Authorization: Bearer {{cashierToken}}
+Content-Type: application/json
+
+{
+  "token": "{{qr}}"
+}
+
+### Cashier: quote redemption
+POST {{baseUrl}}/api/provider/redemptions/quote
+Authorization: Bearer {{cashierToken}}
+Content-Type: application/json
+
+{
+  "token": "{{qr}}",
+  "items": [
+    {
+      "catalogItemId": "{{itemId}}",
+      "quantity": 2
+    }
+  ]
+}
+
+### Cashier: confirm redemption
+POST {{baseUrl}}/api/provider/redemptions/confirm
+Authorization: Bearer {{cashierToken}}
+Content-Type: application/json
+
+{
+  "token": "{{qr}}",
+  "items": [
+    {
+      "catalogItemId": "{{itemId}}",
+      "quantity": 2
+    }
+  ],
+  "idempotencyKey": "{{idempotencyKey}}"
+}
+
+### Error path: nonexistent token
+POST {{baseUrl}}/api/provider/redemptions/scan
+Authorization: Bearer {{cashierToken}}
+Content-Type: application/json
+
+{
+  "token": "not-a-valid-qr-token"
+}

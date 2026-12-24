@@ -1,0 +1,75 @@
+@baseUrl = http://localhost:5080
+@providerToken = <provider-jwt>
+@adminToken = <admin-jwt>
+@providerId = b9c9b29a-fae8-4500-9abe-64565dfd07b8
+@settlementId = 3a01b791-48fb-40de-9631-53f768e6540e
+@redemptionId = 5b79ce3a-3ad0-4a56-a4c6-e9b9cfb35411
+
+### Provider transaction list
+GET {{baseUrl}}/api/provider/transactions?page=1&pageSize=20&status=Completed
+Authorization: Bearer {{providerToken}}
+
+### Provider transaction details
+GET {{baseUrl}}/api/provider/transactions/{{redemptionId}}
+Authorization: Bearer {{providerToken}}
+
+### Provider dashboard
+GET {{baseUrl}}/api/provider/dashboard
+Authorization: Bearer {{providerToken}}
+
+### Provider settlement list
+GET {{baseUrl}}/api/provider/settlements?page=1&pageSize=20
+Authorization: Bearer {{providerToken}}
+
+### Provider settlement details
+GET {{baseUrl}}/api/provider/settlements/{{settlementId}}
+Authorization: Bearer {{providerToken}}
+
+### Generate settlement
+POST {{baseUrl}}/api/admin/settlements/generate
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "providerId": "{{providerId}}",
+  "periodStart": "2026-12-01",
+  "periodEnd": "2026-12-31"
+}
+
+### List settlements
+GET {{baseUrl}}/api/admin/settlements?providerId={{providerId}}&status=Draft&page=1&pageSize=20
+Authorization: Bearer {{adminToken}}
+
+### Settlement details
+GET {{baseUrl}}/api/admin/settlements/{{settlementId}}
+Authorization: Bearer {{adminToken}}
+
+### Approve settlement
+POST {{baseUrl}}/api/admin/settlements/{{settlementId}}/approve
+Authorization: Bearer {{adminToken}}
+
+### Pay settlement
+POST {{baseUrl}}/api/admin/settlements/{{settlementId}}/pay
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "paymentReference": "BANK-TRANSFER-2026-1234"
+}
+
+### Delete draft settlement
+DELETE {{baseUrl}}/api/admin/settlements/{{settlementId}}
+Authorization: Bearer {{adminToken}}
+
+### Export settlement CSV
+GET {{baseUrl}}/api/admin/settlements/{{settlementId}}/export
+Authorization: Bearer {{adminToken}}
+
+### Reverse redemption
+POST {{baseUrl}}/api/admin/redemptions/{{redemptionId}}/reverse
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "reason": "Customer service correction"
+}

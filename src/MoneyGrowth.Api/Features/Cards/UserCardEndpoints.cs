@@ -1,0 +1,244 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using System.Text.Json;
+using MoneyGrowth.Api.Auth;
+using MoneyGrowth.Api.Common.Endpoints;
+using MoneyGrowth.Api.Common.Errors;
+using MoneyGrowth.Api.Common.Pagination;
+using MoneyGrowth.Api.Common.Validation;
+using MoneyGrowth.Api.Domain;
+using MoneyGrowth.Api.Features.Notifications;
+using MoneyGrowth.Api.Payments;
+using MoneyGrowth.Api.Persistence;
+
+namespace MoneyGrowth.Api.Features.Cards;
+
+public sealed class UserCardEndpoints : IEndpoint
+{
+    public void Map(IEndpointRouteBuilder app)
+    {
+        RouteGroupBuilder cards = app.MapGroup("/api/cards")
+            .WithTags("Cards");
+
+        cards.MapPost("/purchase", async (
+            PurchaseCardRequest request,
+            ICurrentUser currentUser,
+            AppDbContext db,
+            IPaymentProvider payment,
+            INotificationDeliveryService notificationDelivery,
+            TimeProvider timeProvider,
+            CancellationToken ct) =>
+        {
+            if (currentUser.UserId is not { } userId)
+            {
+                throw new AppException(
+                    StatusCodes.Status401Unauthorized,
+                    "Unauthorized",
+                    "Not authenticated.");
+            }
+
+            CardPlan? plan = await db.CardPlans
+                .Include(item => item.CardPlanGroup)
+                .Include(item => item.Entitlements)
+                .FirstOrDefaultAsync(item => item.Id == request.CardPlanId, ct);
+
+            if (plan is null ||
+                !plan.IsActive ||
+                !plan.CardPlanGroup.IsActive)
+            {
+                throw new AppException(
+                    StatusCodes.Status400BadRequest,
+                    "Plan unavailable",
+                    "The card plan is inactive or unavailable.");
+            }
+
+            if (!plan.Entitlements.Any())
+            {
+                throw new AppException(
+                    StatusCodes.Status400BadRequest,
+                    "Invalid plan",
+                    "The card plan has no entitlements.");
+            }
+
+            var card = new UserCard
+            {
+                UserId = userId,
+                CardPlanId = plan.Id,
+                CardPlanGroupId = plan.CardPlanGroupId,
+                PurchasedAt = timeProvider.GetUtcNow(),
+                Status = UserCardStatus.PendingPayment,
+                PricePaid = plan.Price,
+                PlanName = plan.Name,
+                GroupName = plan.CardPlanGroup.Name,
+                GroupType = plan.CardPlanGroup.Type,
+                CategoryId = plan.CardPlanGroup.CategoryId,
+                ValidityDaysSnapshot = plan.ValidityDays,
+                EntitlementsSnapshot = JsonSerializer.Serialize(
+                    plan.Entitlements.Select(entitlement => new SnapshotEntitlement(
+                        entitlement.Kind,
+                        entitlement.Amount,
+                        entitlement.CategoryId,
+                        entitlement.ServiceCode)).ToList())
+            };
+
+            db.UserCards.Add(card);
+            await db.SaveChangesAsync(ct);
+
+            PaymentResult paymentResult = await payment.StartPurchaseAsync(
+                card.Id,
+                card.PricePaid,
+                ct);
+            if (!paymentResult.Accepted)
+            {
+                await using IDbContextTransaction transaction =
+                    await db.Database.BeginTransactionAsync(ct);
+                card.Status = UserCardStatus.Cancelled;
+                Notification notification = NotificationFactory.CardCancelled(
+                    card,
+                    timeProvider.GetUtcNow());
+                db.Notifications.Add(notification);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                await notificationDelivery.DeliverAsync(notification.Id, ct);
+                throw new AppException(
+                    StatusCodes.Status400BadRequest,
+                    "Payment rejected",
+                    paymentResult.Message ?? "The payment provider rejected the purchase.");
+            }
+
+            await db.Entry(card).Collection(item => item.Balances).LoadAsync(ct);
+            return Results.Created($"/api/cards/{card.Id}", ToCard(card));
+        })
+            .WithValidation<PurchaseCardRequest>();
+
+        cards.MapGet("/my", async (
+            ICurrentUser currentUser,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (currentUser.UserId is not { } userId)
+            {
+                throw new AppException(
+                    StatusCodes.Status401Unauthorized,
+                    "Unauthorized",
+                    "Not authenticated.");
+            }
+
+            List<UserCard> ownedCards = await db.UserCards
+                .AsNoTracking()
+                .Include(card => card.Balances)
+                .Where(card => card.UserId == userId)
+                .ToListAsync(ct);
+
+            return Results.Ok(ownedCards
+                .OrderByDescending(card => card.PurchasedAt)
+                .Select(ToCard)
+                .ToList());
+        });
+
+        app.MapGet("/api/wallet/transactions", async (
+            ICurrentUser currentUser,
+            Guid? cardId,
+            DateTimeOffset? from,
+            DateTimeOffset? to,
+            int? page,
+            int? pageSize,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (currentUser.UserId is not { } userId)
+            {
+                throw new AppException(
+                    StatusCodes.Status401Unauthorized,
+                    "Unauthorized",
+                    "Not authenticated.");
+            }
+
+            IQueryable<Guid> balanceIds = db.UserCardBalances
+                .AsNoTracking()
+                .Where(balance => balance.UserCard.UserId == userId)
+                .Select(balance => balance.Id);
+
+            if (cardId is { } id)
+            {
+                balanceIds = db.UserCardBalances
+                    .AsNoTracking()
+                    .Where(balance =>
+                        balance.UserCard.UserId == userId &&
+                        balance.UserCardId == id)
+                    .Select(balance => balance.Id);
+            }
+
+            Guid[] ids = await balanceIds.ToArrayAsync(ct);
+            List<LedgerEntry> entries = await db.LedgerEntries
+                .AsNoTracking()
+                .Where(entry => ids.Contains(entry.UserCardBalanceId))
+                .ToListAsync(ct);
+
+            IEnumerable<LedgerEntry> filtered = entries
+                .Where(entry => from is null || entry.CreatedAt >= from.Value)
+                .Where(entry => to is null || entry.CreatedAt <= to.Value)
+                .OrderByDescending(entry => entry.CreatedAt);
+
+            List<LedgerEntry> sorted = filtered.ToList();
+            (int normalizedPage, int normalizedSize) =
+                Paging.Normalize(page, pageSize);
+            int totalCount = sorted.Count;
+            List<LedgerEntryResponse> items = sorted
+                .Skip((normalizedPage - 1) * normalizedSize)
+                .Take(normalizedSize)
+                .Select(ToLedger)
+                .ToList();
+
+            return Results.Ok(new PagedResult<LedgerEntryResponse>(
+                items,
+                normalizedPage,
+                normalizedSize,
+                totalCount));
+        });
+    }
+
+    private static UserCardResponse ToCard(UserCard card)
+        => new(
+            card.Id,
+            card.UserId,
+            card.CardPlanId,
+            card.CardPlanGroupId,
+            card.PurchasedAt,
+            card.ActivatedAt,
+            card.ExpiresAt,
+            card.Status,
+            card.PricePaid,
+            card.PlanName,
+            card.GroupName,
+            card.GroupType,
+            card.CategoryId,
+            card.Balances
+                .Select(balance => new UserCardBalanceResponse(
+                    balance.Id,
+                    balance.Kind,
+                    balance.CategoryId,
+                    balance.ServiceCode,
+                    balance.InitialAmount,
+                    balance.RemainingAmount))
+                .ToList());
+
+    private static LedgerEntryResponse ToLedger(LedgerEntry entry)
+        => new(
+            entry.Id,
+            entry.UserCardBalanceId,
+            entry.Type,
+            entry.Amount,
+            entry.BalanceAfter,
+            entry.ReferenceType,
+            entry.ReferenceId,
+            entry.IdempotencyKey,
+            entry.Note,
+            entry.CreatedAt);
+
+    private sealed record SnapshotEntitlement(
+        CardPlanEntitlementKind Kind,
+        decimal Amount,
+        Guid? CategoryId,
+        string? ServiceCode);
+}

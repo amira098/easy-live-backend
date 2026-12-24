@@ -1,0 +1,573 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using MoneyGrowth.Api.Auth;
+using MoneyGrowth.Api.Domain;
+using MoneyGrowth.Api.Features.Redemptions;
+using MoneyGrowth.Api.Persistence;
+
+namespace MoneyGrowth.IntegrationTests;
+
+[Collection(ApiCollection.Name)]
+public sealed class RedemptionEndpointsTests(ApiFactory factory)
+{
+    private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+
+    [Fact]
+    public async Task ExpiredToken_IsRejectedWithoutCountingFailedAttempt()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            RedemptionToken entity = await db.RedemptionTokens.SingleAsync(item => item.Id == token.TokenId);
+            entity.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+        }
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/scan",
+            new RedemptionTokenRequest(token.Token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
+    [Fact]
+    public async Task ExpiredCard_IsRejectedBeforeExpiryJobRuns()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        HttpResponseMessage response = await fixture.UserClient.PostAsync(
+            "/api/redemptions/qr",
+            null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UsedToken_CannotBeRedeemedAgainWithAnotherKey()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, "used-token-first");
+
+        HttpResponseMessage first = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        HttpResponseMessage second = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "used-token-second"));
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+    }
+
+    [Fact]
+    public async Task InsufficientBalance_RollsBackDeductionsAndCountsAttemptSeparately()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 5m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "insufficient-balance"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(5m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(0, await CountRedemptionsAsync(fixture.BranchId));
+        Assert.Equal(1, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
+    [Fact]
+    public async Task WrongCategoryBalance_IsNotUsableAndCountsBusinessFailure()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(
+            balanceAmount: 100m,
+            itemPrice: 10m,
+            balanceCategoryIsWrong: true);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "wrong-category"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(100m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
+    [Fact]
+    public async Task DuplicateIdempotencyKey_ReturnsOriginalRedemptionWithoutSecondDeduction()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, "same-key");
+
+        HttpResponseMessage first = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        RedemptionResponse firstResult =
+            (await first.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))!;
+        HttpResponseMessage replay = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        RedemptionResponse replayResult =
+            (await replay.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))!;
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(firstResult.Id, replayResult.Id);
+        Assert.Equal(90m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        LedgerEntry redemptionEntry = await db.LedgerEntries
+            .SingleAsync(entry => entry.ReferenceId == firstResult.Id);
+        UserCardBalance balance = await db.UserCardBalances
+            .SingleAsync(item => item.Id == fixture.BalanceId);
+        Assert.Equal(90m, redemptionEntry.BalanceAfter);
+        Assert.Equal(balance.RemainingAmount, redemptionEntry.BalanceAfter);
+    }
+
+    [Fact]
+    public async Task CreatingNewQr_CancelsPreviousActiveToken()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        CreateRedemptionTokenResponse previous = await CreateQrAsync(fixture.UserClient);
+        CreateRedemptionTokenResponse current = await CreateQrAsync(fixture.UserClient);
+
+        RedemptionTokenStatusResponse? previousStatus = await (
+                await fixture.UserClient.GetAsync(
+                    $"/api/redemptions/qr/{previous.TokenId}/status"))
+            .Content.ReadFromJsonAsync<RedemptionTokenStatusResponse>(JsonOptions);
+        RedemptionTokenStatusResponse? currentStatus = await (
+                await fixture.UserClient.GetAsync(
+                    $"/api/redemptions/qr/{current.TokenId}/status"))
+            .Content.ReadFromJsonAsync<RedemptionTokenStatusResponse>(JsonOptions);
+
+        Assert.Equal(RedemptionTokenStatus.Cancelled, previousStatus!.Status);
+        Assert.Equal(RedemptionTokenStatus.Active, currentStatus!.Status);
+    }
+
+    [Fact]
+    public async Task CashierFromAnotherProvider_CannotRedeemItemsOutsideTheirProvider()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        HttpClient otherCashier = await CreateSecondProviderCashierAsync();
+        using (otherCashier)
+        {
+            CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+            HttpResponseMessage response = await otherCashier.PostAsJsonAsync(
+                "/api/provider/redemptions/confirm",
+                ConfirmRequest(token.Token, fixture.ItemId, "foreign-provider"));
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Equal(1, await GetFailedAttemptsAsync(token.TokenId));
+            Assert.Equal(100m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        }
+    }
+
+    [Fact]
+    public async Task DisabledBranch_CannotBeUsedByCashier()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Branch branch = await db.Branches.SingleAsync(item => item.Id == fixture.BranchId);
+            branch.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/scan",
+            new RedemptionTokenRequest(token.Token));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AdminStaffAssignment_GrantsCashierPolicyRoleToManager()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        using HttpClient adminClient = await CreateUserClientAsync(Roles.Admin);
+        using HttpClient managerClient = await CreateUserClientAsync(Roles.User);
+        Guid managerId = GetUserId(managerClient);
+
+        HttpResponseMessage response = await adminClient.PostAsJsonAsync(
+            "/api/admin/staff",
+            new
+            {
+                userId = managerId,
+                branchId = fixture.BranchId,
+                role = "Manager"
+            });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using IServiceScope scope = factory.Services.CreateScope();
+        UserManager<AppUser> users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+        AppUser manager = (await users.FindByIdAsync(managerId.ToString()))!;
+        Assert.True(await users.IsInRoleAsync(manager, Roles.Cashier));
+    }
+
+    [Fact]
+    public async Task ConcurrentConfirms_NeverOverspendOneBalance()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 10m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        bool sqliteProvider;
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            sqliteProvider = db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
+        }
+
+        HttpResponseMessage[] responses;
+        if (sqliteProvider)
+        {
+            // The test factory shares one SQLite connection, which cannot host concurrent transactions.
+            responses =
+            [
+                await fixture.CashierClient.PostAsJsonAsync(
+                    "/api/provider/redemptions/confirm",
+                    ConfirmRequest(token.Token, fixture.ItemId, "concurrent-one")),
+                await fixture.CashierClient.PostAsJsonAsync(
+                    "/api/provider/redemptions/confirm",
+                    ConfirmRequest(token.Token, fixture.ItemId, "concurrent-two"))
+            ];
+        }
+        else
+        {
+            Task<HttpResponseMessage> firstTask = fixture.CashierClient.PostAsJsonAsync(
+                "/api/provider/redemptions/confirm",
+                ConfirmRequest(token.Token, fixture.ItemId, "concurrent-one"));
+            Task<HttpResponseMessage> secondTask = fixture.CashierClient.PostAsJsonAsync(
+                "/api/provider/redemptions/confirm",
+                ConfirmRequest(token.Token, fixture.ItemId, "concurrent-two"));
+            responses = await Task.WhenAll(firstTask, secondTask);
+        }
+
+        int successCount = responses.Count(response => response.StatusCode == HttpStatusCode.OK);
+
+        Assert.Equal(1, successCount);
+        HttpResponseMessage unsuccessful = responses.Single(response => response.StatusCode != HttpStatusCode.OK);
+        Assert.True(
+            unsuccessful.StatusCode == HttpStatusCode.Conflict,
+            await unsuccessful.Content.ReadAsStringAsync());
+        Assert.Equal(0m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+    }
+
+    [Fact]
+    public async Task FifthBusinessFailure_LocksTokenAndRequiresNewQr()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage? finalResponse = null;
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            finalResponse = await fixture.CashierClient.PostAsJsonAsync(
+                "/api/provider/redemptions/confirm",
+                ConfirmRequest(token.Token, Guid.NewGuid(), $"invalid-item-{attempt}"));
+        }
+
+        Assert.Equal((HttpStatusCode)423, finalResponse!.StatusCode);
+        Assert.Equal(5, await GetFailedAttemptsAsync(token.TokenId));
+        Assert.Equal(0, await CountRedemptionsAsync(fixture.BranchId));
+    }
+
+    [Fact]
+    public async Task QuoteIsWriteFree_AndUserCannotCallCashierEndpoints()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage quote = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/quote",
+            new RedemptionQuoteRequest(
+                token.Token,
+                [new RedemptionItemRequest(fixture.ItemId, 1)]));
+        HttpResponseMessage userScan = await fixture.UserClient.PostAsJsonAsync(
+            "/api/provider/redemptions/scan",
+            new RedemptionTokenRequest(token.Token));
+
+        Assert.Equal(HttpStatusCode.OK, quote.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, userScan.StatusCode);
+        Assert.Equal(100m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(0, await CountRedemptionsAsync(fixture.BranchId));
+        Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
+    [Fact]
+    public async Task UserCanOnlyReadOwnQrTokenStatus()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        using HttpClient otherUser = await CreateUserClientAsync(Roles.User);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage response = await otherUser.GetAsync(
+            $"/api/redemptions/qr/{token.TokenId}/status");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private async Task<RedemptionFixture> CreateFixtureAsync(
+        decimal balanceAmount = 100m,
+        decimal itemPrice = 10m,
+        bool balanceCategoryIsWrong = false,
+        DateTimeOffset? expiresAt = null)
+    {
+        HttpClient userClient = await CreateUserClientAsync(Roles.User);
+        HttpClient cashierClient = await CreateUserClientAsync(Roles.Cashier);
+        Guid categoryId = Guid.CreateVersion7();
+        Guid providerId = Guid.CreateVersion7();
+        Guid branchId = Guid.CreateVersion7();
+        Guid itemId = Guid.CreateVersion7();
+        Guid balanceId = Guid.CreateVersion7();
+
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Guid customerId = GetUserId(userClient);
+        Guid cashierId = GetUserId(cashierClient);
+        db.Categories.Add(new Category
+        {
+            Id = categoryId,
+            Name = $"Redemption category {categoryId:N}",
+            NameAr = "فئة",
+            IsActive = true
+        });
+        db.Providers.Add(new Provider
+        {
+            Id = providerId,
+            CategoryId = categoryId,
+            Name = $"Redemption provider {providerId:N}",
+            OwnerUserId = customerId,
+            CommissionPercent = 10m,
+            IsActive = true
+        });
+        db.Branches.Add(new Branch
+        {
+            Id = branchId,
+            ProviderId = providerId,
+            Name = "Main branch",
+            Address = "Address",
+            Latitude = 0m,
+            Longitude = 0m,
+            IsActive = true
+        });
+        db.StaffMembers.Add(new StaffMember
+        {
+            UserId = cashierId,
+            BranchId = branchId,
+            Role = StaffRole.Cashier,
+            IsActive = true
+        });
+        db.CatalogItems.Add(new CatalogItem
+        {
+            Id = itemId,
+            ProviderId = providerId,
+            Type = CatalogItemType.Goods,
+            Name = "Test good",
+            Price = itemPrice,
+            IsActive = true
+        });
+        var card = new UserCard
+        {
+            UserId = customerId,
+            CardPlanId = Guid.CreateVersion7(),
+            CardPlanGroupId = Guid.CreateVersion7(),
+            PurchasedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            ActivatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            ExpiresAt = expiresAt ?? DateTimeOffset.UtcNow.AddDays(10),
+            Status = UserCardStatus.Active,
+            PricePaid = 100m,
+            PlanName = "Test card",
+            GroupName = "Test group",
+            GroupType = CardPlanGroupType.Group
+        };
+        db.UserCards.Add(card);
+        db.UserCardBalances.Add(new UserCardBalance
+        {
+            Id = balanceId,
+            UserCard = card,
+            Kind = CardPlanEntitlementKind.GoodsCredit,
+            CategoryId = balanceCategoryIsWrong ? Guid.CreateVersion7() : categoryId,
+            InitialAmount = balanceAmount,
+            RemainingAmount = balanceAmount
+        });
+        await db.SaveChangesAsync();
+
+        return new RedemptionFixture(
+            userClient,
+            cashierClient,
+            customerId,
+            cashierId,
+            categoryId,
+            providerId,
+            branchId,
+            itemId,
+            balanceId);
+    }
+
+    private async Task<HttpClient> CreateSecondProviderCashierAsync()
+    {
+        HttpClient client = await CreateUserClientAsync(Roles.Cashier);
+        Guid categoryId = Guid.CreateVersion7();
+        Guid providerId = Guid.CreateVersion7();
+        Guid branchId = Guid.CreateVersion7();
+        Guid cashierId = GetUserId(client);
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Categories.Add(new Category
+        {
+            Id = categoryId,
+            Name = $"Other category {categoryId:N}",
+            NameAr = "فئة أخرى",
+            IsActive = true
+        });
+        db.Providers.Add(new Provider
+        {
+            Id = providerId,
+            CategoryId = categoryId,
+            Name = $"Other provider {providerId:N}",
+            OwnerUserId = cashierId,
+            CommissionPercent = 5m,
+            IsActive = true
+        });
+        db.Branches.Add(new Branch
+        {
+            Id = branchId,
+            ProviderId = providerId,
+            Name = "Other branch",
+            Address = "Other address",
+            Latitude = 0m,
+            Longitude = 0m,
+            IsActive = true
+        });
+        db.StaffMembers.Add(new StaffMember
+        {
+            UserId = cashierId,
+            BranchId = branchId,
+            Role = StaffRole.Manager,
+            IsActive = true
+        });
+        await db.SaveChangesAsync();
+        return client;
+    }
+
+    private async Task<CreateRedemptionTokenResponse> CreateQrAsync(HttpClient userClient)
+    {
+        HttpResponseMessage response = await userClient.PostAsync("/api/redemptions/qr", null);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        CreateRedemptionTokenResponse? token =
+            await response.Content.ReadFromJsonAsync<CreateRedemptionTokenResponse>(JsonOptions);
+        Assert.NotNull(token);
+
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        RedemptionToken persisted = await db.RedemptionTokens.SingleAsync(item => item.Id == token.TokenId);
+        Assert.NotEqual(token.Token, persisted.TokenHash);
+        Assert.Equal(64, persisted.TokenHash.Length);
+        return token;
+    }
+
+    private async Task<HttpClient> CreateUserClientAsync(string role)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        UserManager<AppUser> users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+        ITokenService tokenService = scope.ServiceProvider.GetRequiredService<ITokenService>();
+        string email = $"phase5-{role.ToLowerInvariant()}-{Guid.NewGuid():N}@example.com";
+        var user = new AppUser
+        {
+            Email = email,
+            UserName = email,
+            DisplayName = "QR customer",
+            EmailConfirmed = true
+        };
+        Assert.True((await users.CreateAsync(user, "UserPass1")).Succeeded);
+        Assert.True((await users.AddToRoleAsync(user, role)).Succeeded);
+
+        AccessToken token = tokenService.CreateAccessToken(user, [role]);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", token.Token);
+        return client;
+    }
+
+    private async Task<decimal> GetRemainingBalanceAsync(Guid balanceId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.UserCardBalances
+            .Where(balance => balance.Id == balanceId)
+            .Select(balance => balance.RemainingAmount)
+            .SingleAsync();
+    }
+
+    private async Task<int> GetFailedAttemptsAsync(Guid tokenId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.RedemptionTokens
+            .Where(token => token.Id == tokenId)
+            .Select(token => token.FailedAttempts)
+            .SingleAsync();
+    }
+
+    private async Task<int> CountRedemptionsAsync(Guid branchId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Redemptions.CountAsync(redemption => redemption.BranchId == branchId);
+    }
+
+    private static ConfirmRedemptionRequest ConfirmRequest(
+        string token,
+        Guid itemId,
+        string idempotencyKey)
+        => new(token, [new RedemptionItemRequest(itemId, 1)], idempotencyKey);
+
+    private static Guid GetUserId(HttpClient client)
+        => Guid.Parse(
+            new JwtSecurityTokenHandler()
+                .ReadJwtToken(client.DefaultRequestHeaders.Authorization!.Parameter)
+                .Subject);
+
+    private static JsonSerializerOptions CreateJsonOptions()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new JsonStringEnumConverter());
+        return options;
+    }
+
+    private sealed record RedemptionFixture(
+        HttpClient UserClient,
+        HttpClient CashierClient,
+        Guid CustomerId,
+        Guid CashierId,
+        Guid CategoryId,
+        Guid ProviderId,
+        Guid BranchId,
+        Guid ItemId,
+        Guid BalanceId) : IDisposable
+    {
+        public void Dispose()
+        {
+            UserClient.Dispose();
+            CashierClient.Dispose();
+        }
+    }
+}
