@@ -42,6 +42,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
             .Property(user => user.IsActive)
             .HasDefaultValue(true);
         modelBuilder.Entity<AppUser>()
+            .Property(user => user.MustChangePassword)
+            .HasDefaultValue(false);
+        modelBuilder.Entity<AppUser>()
             .Property(user => user.CreatedAt)
             .IsRequired();
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);

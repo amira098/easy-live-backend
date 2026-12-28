@@ -28,6 +28,11 @@ public interface IAdminUserService
         SetUserRolesRequest request,
         CancellationToken ct);
 
+    Task<ResetUserPasswordResponse> ResetPasswordAsync(
+        Guid adminUserId,
+        Guid userId,
+        CancellationToken ct);
+
     Task<AdminUserLedgerResponse> GetLedgerAsync(
         Guid userId,
         int? page,

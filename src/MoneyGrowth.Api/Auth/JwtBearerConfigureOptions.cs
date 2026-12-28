@@ -66,6 +66,9 @@ public sealed class JwtBearerConfigureOptions(IOptions<JwtOptions> jwtOptions) :
                     return;
                 }
 
+                context.HttpContext.Items[PasswordChangeRequiredMiddleware.UserStateKey] =
+                    user.MustChangePassword;
+
                 UserManager<AppUser> userManager = services.GetRequiredService<UserManager<AppUser>>();
                 string[] currentRoles = (await userManager.GetRolesAsync(user))
                     .Order(StringComparer.Ordinal)

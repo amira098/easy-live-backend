@@ -19,6 +19,10 @@ public static class AuthExtensions
             .ValidateDataAnnotations()
             .ValidateOnStart();
 
+        services.AddOptions<AuthSettings>()
+            .BindConfiguration(AuthSettings.SectionName)
+            .ValidateOnStart();
+
         services.AddHttpContextAccessor();
 
         services.AddIdentityCore<AppUser>(options =>
@@ -36,7 +40,18 @@ public static class AuthExtensions
                 options.User.RequireUniqueEmail = true;
             })
             .AddRoles<IdentityRole<Guid>>()
-            .AddEntityFrameworkStores<AppDbContext>();
+            .AddEntityFrameworkStores<AppDbContext>()
+            .AddTokenProvider<EmailConfirmationTokenProvider>("EmailConfirmation")
+            .AddTokenProvider<PasswordResetTokenProvider>("PasswordReset");
+
+        services.AddOptions<EmailConfirmationTokenProviderOptions>();
+        services.AddOptions<PasswordResetTokenProviderOptions>();
+
+        services.Configure<IdentityOptions>(options =>
+        {
+            options.Tokens.EmailConfirmationTokenProvider = "EmailConfirmation";
+            options.Tokens.PasswordResetTokenProvider = "PasswordReset";
+        });
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer();
@@ -50,6 +65,7 @@ public static class AuthExtensions
             .AddPolicy(Policies.ProviderOrAdmin, policy => policy.RequireRole(Roles.Provider, Roles.Admin));
 
         services.AddSingleton<ITokenService, TokenService>();
+        services.AddSingleton<IAccountSecurityRateLimiter, AccountSecurityRateLimiter>();
         services.AddScoped<ICurrentUser, CurrentUser>();
         services.AddScoped<AuthService>();
 

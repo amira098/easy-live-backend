@@ -234,6 +234,9 @@ public sealed record AdminUserResponse(
     DateTimeOffset CreatedAt,
     IReadOnlyList<string> Roles);
 
+/// <summary>One-time temporary password returned after an administrator resets a user password.</summary>
+public sealed record ResetUserPasswordResponse(string TemporaryPassword);
+
 /// <summary>Admin-visible user profile, cards summary, and recent redemptions.</summary>
 public sealed record AdminUserDetailsResponse(
     AdminUserResponse User,

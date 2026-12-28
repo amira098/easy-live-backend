@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MoneyGrowth.Api.Common.Csv;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
@@ -389,10 +390,11 @@ public sealed class SettlementService(
         }
 
         var csv = new StringBuilder();
-        csv.AppendLine("Kind,RedemptionId,Amount,CommissionPercentSnapshot,CommissionAmount,NetAmount,ReversalReason");
+        csv.AppendLine("Kind,ProviderName,RedemptionId,Amount,CommissionPercentSnapshot,CommissionAmount,NetAmount,ReversalReason");
         foreach (SettlementLine line in settlement.Lines.OrderBy(line => line.CreatedAt))
         {
             csv.Append(Csv(line.Kind.ToString())).Append(',')
+                .Append(Csv(settlement.Provider.Name)).Append(',')
                 .Append(Csv(line.RedemptionId.ToString("D"))).Append(',')
                 .Append(line.Amount.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
                 .Append(line.CommissionPercentSnapshot.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
@@ -535,5 +537,8 @@ public sealed class SettlementService(
         };
 
     private static string Csv(string value)
-        => $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    {
+        string safeValue = CsvTextSafety.ProtectFormulaInjection(value);
+        return $"\"{safeValue.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
 }

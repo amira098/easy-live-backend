@@ -1,5 +1,3 @@
-using System.Buffers.Text;
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using MoneyGrowth.Api.Auth;
@@ -147,6 +145,7 @@ public sealed class AdminCatalogEndpoints : IEndpoint
 
         providers.MapPost("/", async (
             CreateProviderRequest request,
+            ICurrentUser currentUser,
             AppDbContext db,
             UserManager<AppUser> userManager,
             CancellationToken ct) =>
@@ -162,12 +161,13 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 throw new ConflictException("A provider or owner account with these details already exists.");
             }
 
-            string temporaryPassword = GenerateTemporaryPassword();
+            string temporaryPassword = TemporaryPasswordGenerator.Generate();
             var owner = new AppUser
             {
                 UserName = request.OwnerEmail,
                 Email = request.OwnerEmail,
                 EmailConfirmed = true,
+                MustChangePassword = true,
                 DisplayName = request.Name
             };
 
@@ -199,6 +199,17 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 IsActive = request.IsActive
             };
             db.Providers.Add(provider);
+            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                AdminDashboardEndpoints.RequireAdminUserId(currentUser),
+                "ProviderOwnerCreated",
+                nameof(AppUser),
+                owner.Id,
+                new
+                {
+                    OwnerUserId = owner.Id,
+                    MustChangePassword = true,
+                    TemporaryPasswordGenerated = true
+                }));
             await db.SaveChangesAsync(ct);
 
             return Results.Created(
@@ -467,9 +478,4 @@ public sealed class AdminCatalogEndpoints : IEndpoint
         => new(staff.Id, staff.UserId, staff.BranchId, staff.Role, staff.IsActive,
             staff.CreatedAt, staff.UpdatedAt);
 
-    private static string GenerateTemporaryPassword()
-    {
-        string random = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(24));
-        return $"Tmp!{random}A1";
-    }
 }

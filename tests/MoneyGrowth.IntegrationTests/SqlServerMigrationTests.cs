@@ -1,12 +1,66 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using MoneyGrowth.Api.Auth;
+using MoneyGrowth.Api.Domain;
 using MoneyGrowth.Api.Persistence;
 
 namespace MoneyGrowth.IntegrationTests;
 
 public sealed class SqlServerMigrationTests
 {
+    [SqlServerFact]
+    public async Task Phase8A2MigrationAndChangePasswordWorkOnSqlServer()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        await using var factory = new SqlServerApiFactory(database.ConnectionString);
+        string email = $"sql-security-{Guid.NewGuid():N}@example.com";
+
+        using IServiceScope scope = factory.Services.CreateScope();
+        UserManager<AppUser> users =
+            scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+        var user = new AppUser
+        {
+            UserName = email,
+            Email = email,
+            EmailConfirmed = true,
+            MustChangePassword = true
+        };
+        IdentityResult created = await users.CreateAsync(user, "Passw0rdOK");
+        Assert.True(created.Succeeded, string.Join("; ", created.Errors.Select(e => e.Description)));
+        IdentityResult role = await users.AddToRoleAsync(user, Roles.User);
+        Assert.True(role.Succeeded, string.Join("; ", role.Errors.Select(e => e.Description)));
+
+        using HttpClient client = factory.CreateClient();
+        HttpResponseMessage login = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(email, "Passw0rdOK"));
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        AuthResponse original =
+            await login.Content.ReadFromJsonAsync<AuthResponse>()
+            ?? throw new InvalidOperationException();
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            "/api/auth/change-password");
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", original.AccessToken);
+        request.Content = JsonContent.Create(
+            new ChangePasswordRequest("Passw0rdOK", "ChangedP4ss"));
+        HttpResponseMessage changed = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        AuthResponse fresh =
+            await changed.Content.ReadFromJsonAsync<AuthResponse>()
+            ?? throw new InvalidOperationException();
+        Assert.NotEqual(original.RefreshToken, fresh.RefreshToken);
+    }
+
     [SqlServerFact]
     public async Task PhaseMigrationsApplyOnSqlServerAndCreateExpiryUniquenessIndex()
     {

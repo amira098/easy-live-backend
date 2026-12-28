@@ -137,6 +137,11 @@ if (!builder.Environment.IsEnvironment("Testing"))
 }
 
 builder.Services.AddAuth();
+builder.Services.AddConfiguredEmailSender(builder.Environment);
+EmailSenderConfiguration.Validate(
+    builder.Services,
+    builder.Configuration.GetSection(AuthSettings.SectionName).Get<AuthSettings>() ?? new AuthSettings(),
+    builder.Environment);
 
 var app = builder.Build();
 TelemetrySettings telemetrySettings = app.Services.GetRequiredService<
@@ -190,6 +195,7 @@ if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"
 
 app.UseCors();
 app.UseAuthentication();
+app.UseMiddleware<PasswordChangeRequiredMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
 

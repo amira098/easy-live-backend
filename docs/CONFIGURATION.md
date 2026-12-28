@@ -26,6 +26,8 @@ Development or integration-test secrets into production.
 | `ForwardedHeaders__KnownProxies__0` | Add one trusted proxy IP per indexed value. Forwarded headers are not trusted from arbitrary proxies. |
 | `RateLimiting__GlobalPermitLimit`, `RateLimiting__GlobalWindowSeconds` | 100 requests per 60 seconds by default. |
 | `RateLimiting__AuthPermitLimit`, `RateLimiting__AuthWindowSeconds` | 10 requests per 60 seconds by default. |
+| `RateLimiting__AccountSecurityPermitLimit`, `RateLimiting__AccountSecurityWindowSeconds` | 5 requests per 60 seconds per normalized account/email key by default. |
+| `RateLimiting__CashierPermitLimit`, `RateLimiting__CashierWindowSeconds` | 30 requests per 60 seconds per authenticated user by default. |
 | `RateLimiting__ReportExportPermitLimit`, `RateLimiting__ReportExportWindowSeconds` | 10 exports per 60 seconds by default. |
 | `Reports__CsvMaxRows` | 100,000 rows. |
 | `Database__MigrateOnStartup` | `false` in Production. Enable only for local development or an explicitly single-instance deployment. |

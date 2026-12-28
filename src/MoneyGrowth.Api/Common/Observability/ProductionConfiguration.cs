@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using MoneyGrowth.Api.Auth;
 
 namespace MoneyGrowth.Api.Common.Observability;
 
@@ -54,6 +55,8 @@ public static class ProductionConfiguration
             throw new InvalidOperationException(
                 "Production requires a strong Seed:AdminPassword and Seed:AdminEmail from a secret provider.");
         }
+
+        ValidateAuth(configuration);
     }
 
     private static bool IsWeakJwtKey(string? key)
@@ -79,4 +82,55 @@ public static class ProductionConfiguration
             !password.Any(character => !char.IsLetterOrDigit(character)) ||
             password.Contains("placeholder", StringComparison.OrdinalIgnoreCase) ||
             password.Contains("change", StringComparison.OrdinalIgnoreCase);
+
+    private static void ValidateAuth(IConfiguration configuration)
+    {
+        bool requireConfirmedEmail = configuration.GetValue<bool>("Auth:RequireConfirmedEmail");
+        bool passwordResetEnabled = configuration.GetValue<bool>("Auth:PasswordResetEnabled");
+        if (!requireConfirmedEmail && !passwordResetEnabled)
+        {
+            return;
+        }
+
+        if (passwordResetEnabled)
+        {
+            string? template = configuration["Auth:ResetPasswordUrlTemplate"];
+            string[] allowedHosts =
+                configuration.GetSection("Auth:AllowedResetPasswordHosts").Get<string[]>() ?? [];
+            ValidateHttpsTemplate(template, allowedHosts, "Auth:ResetPasswordUrlTemplate");
+        }
+
+        if (requireConfirmedEmail)
+        {
+            string? template = configuration["Auth:ConfirmEmailUrlTemplate"];
+            string[] allowedHosts =
+                configuration.GetSection("Auth:AllowedConfirmEmailHosts").Get<string[]>() ?? [];
+            ValidateHttpsTemplate(template, allowedHosts, "Auth:ConfirmEmailUrlTemplate");
+        }
+    }
+
+    private static void ValidateHttpsTemplate(
+        string? template,
+        string[] allowedHosts,
+        string settingName)
+    {
+        if (string.IsNullOrWhiteSpace(template) ||
+            !template.Contains("{userId}", StringComparison.Ordinal) ||
+            !template.Contains("{token}", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Production {settingName} must contain {{userId}} and {{token}} placeholders.");
+        }
+
+        string candidate = template
+            .Replace("{userId}", "user", StringComparison.Ordinal)
+            .Replace("{token}", "token", StringComparison.Ordinal);
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !allowedHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Production {settingName} must be an HTTPS URL on an allowed host.");
+        }
+    }
 }

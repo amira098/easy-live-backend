@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
@@ -8,6 +9,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Persistence;
 
 namespace MoneyGrowth.IntegrationTests;
@@ -31,6 +34,13 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     private int? ExpiryGraceHours { get; set; }
     private int? ReadRetentionDays { get; set; }
     private TimeProvider? TestTimeProvider { get; set; }
+    private IEmailSender? TestEmailSender { get; set; }
+    private ILoggerProvider? TestLoggerProvider { get; set; }
+    private bool? RequireConfirmedEmail { get; set; }
+    private bool? PasswordResetEnabled { get; set; }
+    private int? AuthPermitLimit { get; set; }
+    private int? AccountSecurityPermitLimit { get; set; }
+    private TimeSpan? PasswordResetTokenLifespan { get; set; }
     private bool _hostCreated;
 
     public void ConfigureTestSettings(
@@ -38,7 +48,14 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         int? reportExportPermitLimit = null,
         int? expiryGraceHours = null,
         int? readRetentionDays = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IEmailSender? emailSender = null,
+        ILoggerProvider? loggerProvider = null,
+        bool? requireConfirmedEmail = null,
+        bool? passwordResetEnabled = null,
+        int? authPermitLimit = null,
+        int? accountSecurityPermitLimit = null,
+        TimeSpan? passwordResetTokenLifespan = null)
     {
         if (_hostCreated)
         {
@@ -50,6 +67,13 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         ExpiryGraceHours = expiryGraceHours;
         ReadRetentionDays = readRetentionDays;
         TestTimeProvider = timeProvider;
+        TestEmailSender = emailSender;
+        TestLoggerProvider = loggerProvider;
+        RequireConfirmedEmail = requireConfirmedEmail;
+        PasswordResetEnabled = passwordResetEnabled;
+        AuthPermitLimit = authPermitLimit;
+        AccountSecurityPermitLimit = accountSecurityPermitLimit;
+        PasswordResetTokenLifespan = passwordResetTokenLifespan;
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -64,6 +88,29 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 ["RateLimiting:GlobalPermitLimit"] = "1000000",
                 ["RateLimiting:AuthPermitLimit"] = "1000000"
             };
+            if (AuthPermitLimit is { } authPermitLimit)
+            {
+                settings["RateLimiting:AuthPermitLimit"] =
+                    authPermitLimit.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (AccountSecurityPermitLimit is { } accountSecurityPermitLimit)
+            {
+                settings["RateLimiting:AccountSecurityPermitLimit"] =
+                    accountSecurityPermitLimit.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (RequireConfirmedEmail is { } requireConfirmedEmail)
+            {
+                settings["Auth:RequireConfirmedEmail"] =
+                    requireConfirmedEmail.ToString();
+            }
+
+            if (PasswordResetEnabled is { } passwordResetEnabled)
+            {
+                settings["Auth:PasswordResetEnabled"] =
+                    passwordResetEnabled.ToString();
+            }
             if (CsvMaxRows is { } csvMaxRows)
             {
                 settings["Reports:CsvMaxRows"] = csvMaxRows.ToString(CultureInfo.InvariantCulture);
@@ -97,6 +144,24 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             {
                 services.RemoveAll<TimeProvider>();
                 services.AddSingleton<TimeProvider>(TestTimeProvider);
+            }
+
+            if (TestEmailSender is not null)
+            {
+                services.RemoveAll<IEmailSender>();
+                services.AddSingleton(TestEmailSender);
+            }
+
+            if (TestLoggerProvider is not null)
+            {
+                services.RemoveAll<ILoggerProvider>();
+                services.AddSingleton(TestLoggerProvider);
+            }
+
+            if (PasswordResetTokenLifespan is { } tokenLifespan)
+            {
+                services.Configure<PasswordResetTokenProviderOptions>(
+                    options => options.TokenLifespan = tokenLifespan);
             }
         });
     }

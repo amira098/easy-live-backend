@@ -13,5 +13,7 @@ public class AppUser : IdentityUser<Guid>
 
     public bool IsActive { get; set; } = true;
 
+    public bool MustChangePassword { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 }

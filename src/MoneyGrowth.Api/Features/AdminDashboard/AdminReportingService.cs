@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using MoneyGrowth.Api.Common.Csv;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Pagination;
 using MoneyGrowth.Api.Domain;
@@ -1375,10 +1376,7 @@ public sealed class AdminReportingService(
 
     private static string QuoteCsvText(string value)
     {
-        string safeValue = value.Length > 0 &&
-            (value[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
-            ? $"'{value}"
-            : value;
+        string safeValue = CsvTextSafety.ProtectFormulaInjection(value);
         return $"\"{safeValue.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
     }
 

@@ -1,7 +1,9 @@
 # Consolidated API summary
 
-Unless stated otherwise, application routes require a bearer access token. The API
-uses the routes as implemented; it does not currently have a `/api/v1` prefix.
+Unless stated otherwise, application routes require a bearer access token. In
+particular, the catalog and card-plan browsing routes are authenticated despite
+their `Public*` endpoint class names. The API uses the routes as implemented; it
+does not currently have a `/api/v1` prefix.
 
 ## Flutter user app
 
@@ -9,6 +11,11 @@ uses the routes as implemented; it does not currently have a `/api/v1` prefix.
 
 - `POST /api/auth/register`
 - `POST /api/auth/login`
+- `POST /api/auth/change-password` (authenticated)
+- `POST /api/auth/confirm-email`
+- `POST /api/auth/resend-confirmation`
+- `POST /api/auth/forgot-password`
+- `POST /api/auth/reset-password`
 - `POST /api/auth/refresh`
 - `POST /api/auth/logout`
 - `GET /api/auth/me`
@@ -45,6 +52,8 @@ Routes are in the provider redemption group and require cashier authorization:
 
 The QR token is a credential: do not persist it in logs or analytics. Cashiers should
 use the quote/confirm workflow and handle expired or already-locked tokens as errors.
+After the configured failed-confirmation threshold, confirm returns `423 Locked`
+for that QR token.
 
 ## Provider portal
 

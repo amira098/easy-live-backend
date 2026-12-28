@@ -3,17 +3,11 @@
 This document records **which NuGet packages are used, which were rejected, and why**. Rule of thumb: the smallest
 sensible dependency set, preferring built-in ASP.NET Core features, with every package justified.
 
-> **Verification status (read this first)**
-> - **Verified online while building this kit:** .NET 10 is the current LTS (released 11 Nov 2025, supported until
->   14 Nov 2028); `Serilog.AspNetCore 10.0.0` exists; `Swashbuckle.AspNetCore 10.0.1` exists (newer 10.1.x releases
->   also exist and may be adopted after a review of their release notes).
-> - **Not verified (pinned to the safest known version):** FluentValidation 12.0.0, the Microsoft packages on the
->   `10.0.0` GA line, Microsoft.NET.Test.Sdk 17.14.1, xunit 2.9.3, xunit.runner.visualstudio 3.0.2.
-> - **Nothing has been restored, built or tested yet.** The environment this kit was generated in had no .NET SDK and
->   no NuGet access. Run `setup.ps1` / `setup.sh` and fix anything the compiler reports. Then run
->   `dotnet list package --vulnerable --include-transitive` and `dotnet list package --outdated`.
-> - The original "Section 2.1 – NuGet Package Evaluation and Selection" text was not supplied. Sections A–J below follow
->   the topics named in the build brief; reconcile them with your spec if it differs.
+> **Verification status**
+> Package versions and direct references below are synchronized with
+> `Directory.Packages.props`. Build/test and NuGet audit results are recorded in
+> `FULL_IMPLEMENTATION_REPORT.md`; this table does not claim that a package is
+> free of advisories.
 
 ## Legend
 
@@ -30,26 +24,33 @@ sensible dependency set, preferring built-in ASP.NET Core features, with every p
 | FluentValidation 12.0.0 | Installed | Runtime | MoneyGrowth.Api |
 | FluentValidation.DependencyInjectionExtensions 12.0.0 | Installed | Runtime | MoneyGrowth.Api |
 | Microsoft.EntityFrameworkCore.SqlServer 10.0.0 | Installed | Runtime | MoneyGrowth.Api |
-| Microsoft.AspNetCore.Identity.EntityFrameworkCore 10.0.0 | Installed | Runtime | MoneyGrowth.Api |
+| Microsoft.AspNetCore.Identity.EntityFrameworkCore 10.0.16 | Installed | Runtime | MoneyGrowth.Api |
+| Microsoft.Extensions.Identity.Core 10.0.16 | Installed | Runtime | MoneyGrowth.Api |
 | Microsoft.AspNetCore.Authentication.JwtBearer 10.0.0 | Installed | Runtime | MoneyGrowth.Api |
 | Serilog.AspNetCore 10.0.0 | Installed | Runtime | MoneyGrowth.Api |
-| Swashbuckle.AspNetCore 10.0.1 | Installed | Runtime (Development UI) | MoneyGrowth.Api |
+| Swashbuckle.AspNetCore 10.3.1 | Installed | Runtime (Development UI) | MoneyGrowth.Api |
+| Microsoft.OpenApi 2.7.5 | Installed | Runtime | MoneyGrowth.Api |
+| System.Security.Cryptography.Pkcs 10.0.16 | Installed | Runtime | MoneyGrowth.Api |
+| OpenTelemetry.Extensions.Hosting 1.22.0 | Installed | Runtime | MoneyGrowth.Api |
+| OpenTelemetry.Exporter.OpenTelemetryProtocol 1.22.0 | Installed | Runtime | MoneyGrowth.Api |
+| OpenTelemetry.Instrumentation.AspNetCore 1.22.0 | Installed | Runtime | MoneyGrowth.Api |
+| OpenTelemetry.Instrumentation.Http 1.22.0 | Installed | Runtime | MoneyGrowth.Api |
 | Microsoft.EntityFrameworkCore.Design 10.0.0 | Installed | Dev-only (`PrivateAssets=all`) | MoneyGrowth.Api |
 | Microsoft.NET.Test.Sdk 17.14.1 | Installed | Tests | both test projects |
 | xunit 2.9.3 | Installed | Tests | both test projects |
 | xunit.runner.visualstudio 3.0.2 | Installed | Tests | both test projects |
 | Microsoft.AspNetCore.Mvc.Testing 10.0.0 | Installed | Tests | IntegrationTests |
-| Microsoft.EntityFrameworkCore.Sqlite 10.0.0 | Installed | Tests | IntegrationTests |
-| dotnet-ef 10.0.0 | Installed | Local tool (`.config/dotnet-tools.json`) | solution |
+| Microsoft.EntityFrameworkCore.Sqlite 10.0.16 | Installed | Tests | IntegrationTests |
+| SQLitePCLRaw.lib.e_sqlite3 2.1.14 | Installed | Tests | IntegrationTests |
+| Testcontainers.MsSql 4.17.0 | Installed | SQL Server gated tests | IntegrationTests |
+| dotnet-ef 10.0.16 | Installed | Local tool (`.config/dotnet-tools.json`) | solution |
 | Microsoft.AspNetCore.OpenApi | Rejected | – | – |
 | Microsoft.EntityFrameworkCore.InMemory | Rejected | – | – |
 | AutoMapper / Mapster | Rejected | – | – |
 | StyleCop.Analyzers | Rejected | – | – |
 | Mocking libraries (Moq, NSubstitute) | Rejected (for now) | – | – |
 | Microsoft.Extensions.Http.Resilience | Optional | Runtime | – |
-| OpenTelemetry (ASP.NET Core / EF Core / OTLP) | Optional | Runtime | – |
 | Asp.Versioning.Http | Optional | Runtime | – |
-| Testcontainers.MsSql | Optional | Tests | – |
 
 ## Pre-built infrastructure (no package needed)
 
@@ -61,7 +62,7 @@ sensible dependency set, preferring built-in ASP.NET Core features, with every p
 | Correlation IDs | `Common/Middleware` | Middleware + Serilog `LogContext` |
 | Security headers | `Common/Middleware` | Middleware, HSTS, HTTPS redirection |
 | CORS | `Common/Security` | `Microsoft.AspNetCore.Cors` (deny by default) |
-| Rate limiting | `Common/Security` | `Microsoft.AspNetCore.RateLimiting` (global per-IP + `auth` policy) |
+| Rate limiting | `Common/Security` | `Microsoft.AspNetCore.RateLimiting` (global, auth, cashier and report policies) |
 | Health checks | `Program.cs` | `AddHealthChecks` / `MapHealthChecks("/health")` |
 | Pagination | `Common/Pagination` | EF Core `Skip`/`Take`/`CountAsync` |
 | Auditing | `Persistence` | `SaveChangesInterceptor` + `TimeProvider` |
@@ -84,9 +85,8 @@ DataAnnotations because options validation is the built-in mechanism there.
 **Installed:** Swashbuckle.AspNetCore only (one coherent approach), exposed in Development.
 **Rejected:** Microsoft.AspNetCore.OpenApi, because it overlaps with Swashbuckle; running both produces two competing
 documents.
-**Known gap:** the Swagger **"Authorize" button is not configured.** Swashbuckle 10 moved to Microsoft.OpenApi 2.x and
-changed its security API; this could not be compiled here, so a guessed implementation was not shipped. Use
-`requests.http` for authenticated calls, or add the bearer scheme once you can compile against Swashbuckle 10.
+The bearer security definition and requirement are configured in `Program.cs`.
+Swagger UI is enabled only in Development.
 
 ## C. Logging
 
@@ -122,12 +122,15 @@ caller chooses the provider, idempotent `DbSeeder`, `Database:MigrateOnStartup` 
   `ReplacedByTokenHash`. The rotation step is an atomic conditional update, so two concurrent refreshes cannot both win.
 - **Revocation:** logout revokes the presented refresh token. **Presenting an already-revoked token revokes all of that
   user's tokens** (theft detection). Access tokens already issued stay valid until they expire (stateless JWT).
-- **Secure by default:** the fallback authorization policy requires an authenticated user; health and auth endpoints
-  opt out with `.AllowAnonymous()`. `AdminOnly` policy is provided.
+- **Secure by default:** the fallback authorization policy requires an authenticated user; selected health and auth
+  endpoints opt out with `.AllowAnonymous()`. `AdminOnly`, `ProviderOnly`, `CashierOnly`, and `ProviderOrAdmin`
+  policies are provided. Catalog browsing routes remain authenticated.
 - **Login:** the same generic `401` for unknown user, wrong password and lockout (5 attempts, 15 minutes).
+- **Account security:** email confirmation and password reset are implemented but disabled by default; Production
+  requires a real `IEmailSender` when either feature is enabled. Admin resets enforce a first-login password change.
 
-**Not included yet:** email confirmation, password reset / forgot password, MFA, external logins (Google, etc.),
-refresh-token cleanup job for expired rows, access-token denylist, device/session management.
+**Not included yet:** MFA, external logins (Google, etc.), access-token denylist, and external payment, email, or push
+providers. Device-token registration exists, but full session management does not.
 **Known limitations:** registration returns `409` for an existing email (account enumeration); login does not equalise
 timing for unknown users. Decide whether these matter for your threat model.
 
@@ -148,9 +151,10 @@ records) is explicit, compile-checked and trivially debuggable for the size of A
   hand-written fakes and `TimeProvider` cover the current needs.
 - **Integration tests:** `WebApplicationFactory<Program>` on **in-memory SQLite** with the connection kept open;
   environment `Testing`, in-memory configuration for `Jwt:Key` and very high rate limits.
+- **SQL Server tests:** **Testcontainers.MsSql** is installed and used by gated integration tests for provider-specific
+  migrations, locking/concurrency, and raw SQL behavior. Run with `RUN_SQLSERVER_TESTS=true` and Docker available.
 - **Limitations:** SQLite is not SQL Server (different type mapping, no `DateTimeOffset` comparison translation, no
-  rowversion). Add **Testcontainers.MsSql** (optional) when you rely on SQL Server specific behaviour, raw SQL, or
-  concurrency tokens.
+  SQL Server `rowversion` behavior); SQLite coverage does not replace those gated tests.
 
 ## I. Code quality
 
@@ -162,8 +166,19 @@ reference types, `NuGetAudit` (all packages, including transitive, all severitie
 ## J. Other capabilities
 
 - **API versioning:** optional, `Asp.Versioning.Http`, when you need to run `v1` and `v2` side by side.
-- **Observability:** optional, OpenTelemetry (traces/metrics for ASP.NET Core, EF Core, HttpClient) + an OTLP exporter.
+- **Observability:** OpenTelemetry ASP.NET Core/HttpClient instrumentation and OTLP exporter packages are installed;
+  export is disabled by default and requires explicit `Telemetry` configuration.
 - **Time:** `TimeProvider` is registered and used instead of `DateTime.UtcNow` so time is testable.
 - **IDs:** GUID v7 (`Guid.CreateVersion7`), time-ordered and index-friendly.
 - **Behind a reverse proxy:** configure `ForwardedHeaders` (see README) so rate limiting and logs see the real client IP.
-- **Caching, background jobs, email, file storage, message bus:** deliberately not included.
+- **Caching, file storage, and message bus:** deliberately not included. Background notification/cleanup jobs exist;
+  no production email or push delivery provider is bundled.
+
+## Current implementation phases
+
+Phases 1–6 implement catalog/providers, catalog items, card plans, card purchase
+and wallet ledger, QR redemption, and provider portal/settlements. Phase 7 adds
+admin dashboard/reports/user management; Phase 8A-1 adds SQL Server concurrency
+and expiry processing; Phase 8A-2 adds account security; Phase 8B adds
+notifications, operations, and CI. API route references for phases 1–6 are
+maintained in `PHASE1_API.md` through `PHASE6_API.md`.

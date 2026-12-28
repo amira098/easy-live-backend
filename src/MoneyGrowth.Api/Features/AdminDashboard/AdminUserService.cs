@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using MoneyGrowth.Api.Auth;
+using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Pagination;
 using MoneyGrowth.Api.Domain;
@@ -275,6 +276,71 @@ public sealed class AdminUserService(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.Ordinal)
             .ToArray();
+    }
+
+    public async Task<ResetUserPasswordResponse> ResetPasswordAsync(
+        Guid adminUserId,
+        Guid userId,
+        CancellationToken ct)
+    {
+        try
+        {
+            await using var transaction =
+                await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            AppUser? user = await db.Users.FirstOrDefaultAsync(
+                candidate => candidate.Id == userId,
+                ct);
+            if (user is null)
+            {
+                throw new NotFoundException("The user was not found.");
+            }
+
+            string temporaryPassword = TemporaryPasswordGenerator.Generate();
+            string resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
+            IdentityResult reset = await userManager.ResetPasswordAsync(
+                user,
+                resetToken,
+                temporaryPassword);
+            if (!reset.Succeeded)
+            {
+                throw new AppException(
+                    StatusCodes.Status400BadRequest,
+                    "Password reset failed",
+                    "The temporary password could not be assigned.");
+            }
+
+            user.MustChangePassword = true;
+            await db.SaveChangesAsync(ct);
+            await db.RefreshTokens
+                .Where(token => token.UserId == user.Id && token.RevokedAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(
+                        token => token.RevokedAt,
+                        (DateTimeOffset?)timeProvider.GetUtcNow()),
+                    ct);
+            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                adminUserId,
+                "UserPasswordReset",
+                nameof(AppUser),
+                user.Id,
+                new
+                {
+                    UserId = user.Id,
+                    MustChangePassword = true,
+                    TemporaryPasswordGenerated = true
+                }));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return new ResetUserPasswordResponse(temporaryPassword);
+        }
+        catch (Exception exception) when (
+            DatabaseExceptionClassifier.IsTransientOrConflict(exception))
+        {
+            throw DatabaseConflictMapper.Map(
+                exception,
+                "admin_password_reset",
+                "The password reset conflicted with another update.");
+        }
     }
 
     public async Task<AdminUserLedgerResponse> GetLedgerAsync(

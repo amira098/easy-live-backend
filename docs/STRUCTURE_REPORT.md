@@ -2,7 +2,7 @@
 
 ## نظرة عامة
 
-مشروع **MoneyGrowth** هو Web API مبني باستخدام **ASP.NET Core .NET 10**. المشروع حاليًا قالب Starter يحتوي على البنية التحتية للمصادقة والأمان وقاعدة البيانات والاختبارات، ولم تتم إضافة ميزات أعمال مالية حقيقية بعد.
+مشروع **MoneyGrowth** هو Web API مبني باستخدام **ASP.NET Core .NET 10** لإدارة بطاقات مسبقة الدفع وأرصدة واستحقاقات واستردادات وتسويات مزودي الخدمة. يحتوي كذلك على إدارة المستخدمين والتقارير والإشعارات والبنية التشغيلية.
 
 المشروع يحتوي على:
 
@@ -64,9 +64,25 @@ MoneyGrowth/
 
 ## تفاصيل المجلدات
 
+## مراحل التنفيذ الحالية
+
+| المرحلة | الحالة والوظائف |
+|---|---|
+| Foundation | اكتشاف endpoints، Identity/JWT، authorization، validation، EF Core، logging، health، CORS وrate limiting |
+| 1 | الفئات والمزودون والفروع وإسناد الموظفين |
+| 2 | عناصر كتالوج المزود والتصفح |
+| 3 | مجموعات وخطط البطاقات والاستحقاقات |
+| 4 | شراء البطاقات والمحفظة والدفتر والتفعيل والتعديل |
+| 5 | QR والاسترداد لدى الكاشير |
+| 6 | بوابة المزود والتسويات وعكس الاسترداد |
+| 7 | لوحة الإدارة والتقارير وإدارة المستخدمين والتدقيق |
+| 8A-1 | تزامن SQL Server وانتهاء البطاقات |
+| 8A-2 | تأكيد البريد/reset الاختياريان وفرض تغيير كلمة المرور وأمان الحساب |
+| 8B | الإشعارات وسجلات الأجهزة والقياس والصحة وعمليات migration وCI |
+
 ### `Auth`
 
-يحتوي على نظام المصادقة الكامل نسبيًا.
+يحتوي على نظام المصادقة وإدارة أمان الحسابات.
 
 المكونات الرئيسية:
 
@@ -79,6 +95,9 @@ MoneyGrowth/
 - إضافة أدوار المستخدم
 - التحقق من صلاحية الحساب
 - قفل الحساب بعد محاولات الدخول الفاشلة
+- تأكيد البريد وإعادة التعيين الاختيارية لكلمة المرور
+- فرض تغيير كلمة المرور المؤقتة بعد إعادة تعيين المسؤول
+- حدود طلبات مستقلة لعمليات أمان الحساب
 
 Endpoints المتاحة:
 
@@ -90,7 +109,8 @@ Endpoints المتاحة:
 | POST | `/api/auth/logout` | إلغاء Refresh Token |
 | GET | `/api/auth/me` | استرجاع المستخدم الحالي |
 
-جميع Endpoints محمية افتراضيًا ما لم يتم السماح لها بـ `AllowAnonymous`.
+التسجيل وتسجيل الدخول وتحديث/إلغاء refresh token ومسارات البريد المخصصة لذلك
+تسمح بالوصول المجهول صراحةً. المسارات الأخرى محمية افتراضيًا.
 
 ---
 
@@ -156,6 +176,8 @@ Endpoints المتاحة:
 يرث من ASP.NET Identity `IdentityUser<Guid>` ويحتوي أيضًا على:
 
 - `DisplayName`
+- `IsActive`
+- `MustChangePassword`
 
 #### `RefreshToken`
 
@@ -196,17 +218,9 @@ Endpoints المتاحة:
 
 ### `Features`
 
-المجلد مخصص لإضافة ميزات الأعمال المستقبلية.
-
-حاليًا لا توجد Features تنفيذية مالية أو تجارية داخل المجلد، مثل:
-
-- المحافظ
-- الحسابات المالية
-- المعاملات
-- الفئات
-- الميزانيات
-- الأهداف
-- التقارير
+يضم ميزات الكتالوج والمزودين والفروع والموظفين، عناصر الكتالوج، مجموعات وخطط
+البطاقات، شراء البطاقات والمحفظة والدفتر، QR والاسترداد، بوابة المزود والتسويات،
+ولوحة الإدارة والتقارير والإشعارات.
 
 ---
 
@@ -233,8 +247,9 @@ Endpoints المتاحة:
 ### سياسة المصادقة
 
 - `FallbackPolicy` يتطلب مستخدمًا مصادقًا
-- Health وAuth endpoints تستخدم `AllowAnonymous`
-- متاح سياسة `AdminOnly`
+- Health ومسارات Auth التي صُممت للوصول المجهول تستخدم `AllowAnonymous`
+- السياسات: `AdminOnly` و`ProviderOnly` و`CashierOnly` و`ProviderOrAdmin`
+- مسارات تصفح الكتالوج والخطط تتطلب مصادقة؛ لا تستخدم `.AllowAnonymous()`
 
 ### إعدادات JWT
 
@@ -263,11 +278,13 @@ Endpoints المتاحة:
 | `Jwt:AccessTokenMinutes` | مدة Access Token |
 | `Jwt:RefreshTokenDays` | مدة Refresh Token |
 | `Cors:AllowedOrigins` | نطاقات الواجهة المسموح بها |
-| `RateLimiting:*` | حدود الطلبات |
+| `RateLimiting:*` | حدود عامة وAuth وAccountSecurity وCashier وتصدير التقارير |
+| `Auth:*` | تأكيد البريد وإعادة تعيين كلمة المرور وقوالب الروابط |
+| `Reports:CsvMaxRows` | الحد الأقصى لصفوف تصدير CSV |
 | `Database:MigrateOnStartup` | تطبيق migrations عند التشغيل |
 | `Database:SeedOnStartup` | إنشاء البيانات الأساسية عند التشغيل |
-| `Seed:AdminEmail` | حساب المسؤول الاختياري |
-| `Seed:AdminPassword` | كلمة مرور المسؤول |
+| `Seed:AdminEmail` | بريد مسؤول bootstrap؛ مطلوب في Production |
+| `Seed:AdminPassword` | كلمة مرور مسؤول bootstrap؛ مطلوبة وقوية في Production |
 
 ---
 
@@ -275,11 +292,8 @@ Endpoints المتاحة:
 
 ### Unit Tests
 
-مشروع `MoneyGrowth.UnitTests` ويغطي حاليًا:
-
-- Auth validators
-- Token service
-- Paging
+مشروع `MoneyGrowth.UnitTests` يغطي validators وAuth/configuration وtokens وpaging
+وحسابات لوحة الإدارة والاسترداد والتسوية وأوامر قاعدة البيانات.
 
 ### Integration Tests
 
@@ -294,25 +308,12 @@ Endpoints المتاحة:
 
 ## الحزم المستخدمة
 
-الحزم التشغيلية الرئيسية:
-
-- FluentValidation
-- FluentValidation.DependencyInjectionExtensions
-- Entity Framework Core SQL Server
-- ASP.NET Core Identity Entity Framework Core
-- JWT Bearer Authentication
-- Serilog.AspNetCore
-- Swashbuckle.AspNetCore
-
-الحزم الاختبارية:
-
-- Microsoft.NET.Test.Sdk
-- xUnit
-- xUnit.runner.visualstudio
-- ASP.NET Core MVC Testing
-- Entity Framework Core SQLite
-
-إدارة الإصدارات تتم مركزيًا عبر `Directory.Packages.props`.
+تُدار الإصدارات مركزياً في `Directory.Packages.props`. الإصدارات الرئيسية الحالية:
+FluentValidation `12.0.0`، EF Core SQL Server وDesign `10.0.0`، Identity
+`10.0.16`، JWT Bearer `10.0.0`، Serilog `10.0.0`، Swashbuckle `10.3.1`،
+OpenTelemetry `1.22.0`، Test SDK `17.14.1`، xUnit `2.9.3`، SQLite `10.0.16`
+وTestcontainers.MsSql `4.17.0`. راجع [package decisions](./package-decisions.md)
+للقائمة الدقيقة.
 
 ---
 
@@ -335,21 +336,14 @@ Endpoints المتاحة:
 
 ## مخاطر ونواقص
 
-### ثغرات الحزم
+### تحديث الحزم
 
-أظهر build حاليًا تحذيرات ثغرات للأحزمة المباشرة وغير المباشرة، من بينها:
-
-- `Microsoft.AspNetCore.Identity.EntityFrameworkCore`
-- `Microsoft.Extensions.Identity.Core`
-- `Microsoft.OpenApi`
-- `System.Security.Cryptography.Pkcs`
-- `SQLitePCLRaw.lib.e_sqlite3`
-
-يجب تحديث الحزم وإعادة التشغيل والاختبار قبل استخدام المشروع في الإنتاج.
+يجب التحقق من نتائج تدقيق NuGet الحالية قبل النشر؛ أرقام الإصدارات وحدها لا تثبت
+غياب الثغرات.
 
 ### Swagger
 
-زر `Authorize` غير مضبوط حاليًا، ولذلك يتطلب اختبار الـ JWT مكننة خارج Swagger أو عبر HTTP requests file.
+يُعرض Swagger UI في Development فقط، ويُضبط bearer authorization scheme في OpenAPI.
 
 ### قاعدة البيانات للاختبارات
 
@@ -361,44 +355,36 @@ Endpoints المتاحة:
 - row locking
 - migrations المعقدة
 
-من الأفضل إضافة اختبارات SQL Server باستخدام Testcontainers عند استقرار Features التي تعتمد على سلوك SQL Server.
+توجد اختبارات SQL Server gated باستخدام Testcontainers للسلوك الخاص بالمزود،
+لكن SQLite لا يثبت وحده سلوك `rowversion` وSQL locking والمigrations.
 
 ### Production Readiness
 
 الأشياء التالية غير منفذة أو لا تزال تحتاج مراجعة:
 
-- email confirmation
-- password reset
 - MFA
 - external login providers
-- refresh-token cleanup job
 - access-token denylist
-- device/session management
-- forwarded headers
-- open telemetry
 - API versioning
 - production secret management
 - deployment pipeline لـ migrations
-- ميزات أعمال مالية حقيقية
+- مزود دفع خارجي، مزود بريد إنتاجي، وتكامل FCM حقيقي
 
 ---
 
 ## نتيجة التحقق الفعلي
 
-تم التحقق من المشروع باستخدام SDK إصدار `10.0.405`.
-
-- البناء: نجح
-- Unit tests: 25 نجح، 0 فشل
-- Integration tests: 11 نجح، 0 فشل
-- إجمالي الاختبارات الناجحة: 36
-- تحذيرات البناء: 34 تحذيرًا
-- أخطاء البناء: 0
+تم البناء مع warnings-as-errors دون تحذيرات أو أخطاء. اجتازت اختبارات الوحدة
+78/78، واجتازت اختبارات التكامل 86/86 غير SQL Server؛ تخطت 10 اختبارات SQL Server
+gated لعدم توفر Docker. فحص EF أكد عدم وجود تغييرات نموذج معلقة. التفاصيل في
+`FULL_IMPLEMENTATION_REPORT.md`.
 
 ---
 
 ## التقييم النهائي
 
-المشروع يمتلك **بنية starter قوية ومنظمة** ويمكن استخدامه كأساس لتطبيق جديد.
+المشروع يحتوي على API فعلي متعدد الميزات مع بنية منظمة؛ جاهزية الإنتاج تظل
+مرتبطة بتكوين الأسرار ومزود البريد/الدفع والنشر المراقب.
 
 الحالة الحالية:
 
@@ -409,7 +395,7 @@ Endpoints المتاحة:
 | الاختبارات | ناجحة |
 | المصادقة | منفذة بشكل جيد |
 | الأمان الأساسي | منفذ |
-| ميزات الأعمال المالية | غير موجودة بعد |
+| ميزات الأعمال المالية | بطاقات وأرصدة واسترداد وتسويات؛ لا يوجد مزود دفع خارجي |
 | جاهزية الإنتاج | غير مكتملة |
-| تحديث الحزم | مطلوب |
-| SQL Server integration | يحتاج اختبارات موثوقة |
+| تحديث الحزم | يُراجع عبر تدقيق NuGet |
+| SQL Server integration | اختبارات Testcontainers gated |

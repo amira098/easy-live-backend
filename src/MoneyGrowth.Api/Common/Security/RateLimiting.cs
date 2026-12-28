@@ -32,6 +32,12 @@ public sealed class RateLimitingSettings
     public int AuthWindowSeconds { get; set; } = 60;
 
     [Range(1, int.MaxValue)]
+    public int AccountSecurityPermitLimit { get; set; } = 5;
+
+    [Range(1, int.MaxValue)]
+    public int AccountSecurityWindowSeconds { get; set; } = 60;
+
+    [Range(1, int.MaxValue)]
     public int CashierPermitLimit { get; set; } = 30;
 
     [Range(1, int.MaxValue)]

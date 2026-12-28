@@ -84,6 +84,14 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
     public async Task SettlementGeneration_RejectsOverlapAndInvalidTransition_AndExportsCsv()
     {
         using SettlementFixture fixture = await CreateFixtureAsync();
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Provider provider = await db.Providers.SingleAsync(item => item.Id == fixture.ProviderId);
+            provider.Name = "=HYPERLINK(\"https://example.test\",\"unsafe\")";
+            await db.SaveChangesAsync();
+        }
+
         DateOnly today = CairoPeriodResolver.CairoDate(DateTimeOffset.UtcNow);
         var request = new GenerateSettlementRequest(fixture.ProviderId, today, today);
 
@@ -111,6 +119,10 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.OK, export.StatusCode);
         Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, csv[..3]);
         Assert.Contains(fixture.RedemptionId.ToString(), csvText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            "\"'=HYPERLINK(\"\"https://example.test\"\",\"\"unsafe\"\")\"",
+            csvText,
+            StringComparison.Ordinal);
         Assert.Contains("Redemption", csvText, StringComparison.Ordinal);
     }
 

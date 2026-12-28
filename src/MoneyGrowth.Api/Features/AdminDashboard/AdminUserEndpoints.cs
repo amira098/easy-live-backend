@@ -97,6 +97,22 @@ public sealed class AdminUserEndpoints : IEndpoint
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
+        users.MapPost("/{id:guid}/reset-password", async (
+            Guid id,
+            ICurrentUser currentUser,
+            IAdminUserService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.ResetPasswordAsync(
+                AdminDashboardEndpoints.RequireAdminUserId(currentUser),
+                id,
+                ct)))
+            .WithName("ResetAdminManagedUserPassword")
+            .WithSummary("Generate a one-time temporary password and force a password change")
+            .Produces<ResetUserPasswordResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         users.MapGet("/{id:guid}/ledger", async (
             Guid id,
             int? page,

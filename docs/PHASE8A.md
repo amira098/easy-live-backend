@@ -25,14 +25,18 @@ The following named tests are defined:
 1. `ConcurrentRedemptionConfirms_NeverOverspendAndConsumeQrOnce`
 2. `ParallelIdempotencyCalls_DeductOnceAndReturnSameResult`
 3. `ParallelSettlementGeneration_UsesUniqueLiveLineAndFailsCleanly`
-4. `ParallelActivation_CreatesBalancesAndPurchaseLedgerOnce`
-5. `ParallelReversal_RestoresBalanceOnceAndOtherCallGetsConflict`
-6. `ParallelAdjustmentAndRedemption_PreserveFinalBalanceAndNeverGoNegative`
-7. `PhaseMigrationsApplyOnSqlServerAndCreateExpiryUniquenessIndex`
+4. `ParallelSettlementGeneration_EightCallsRemainCleanAcrossFiveIterations`
+5. `ParallelActivation_CreatesBalancesAndPurchaseLedgerOnce`
+6. `ParallelReversal_RestoresBalanceOnceAndOtherCallGetsConflict`
+7. `ParallelAdjustmentAndRedemption_PreserveFinalBalanceAndNeverGoNegative`
+8. `Phase8A2MigrationAndChangePasswordWorkOnSqlServer`
+9. `PhaseMigrationsApplyOnSqlServerAndCreateExpiryUniquenessIndex`
+10. `FixCardBalanceConcurrencyToken_PreservesExistingBalancesWithToken`
 
-The first six use real HTTP endpoints, real transactions, and SQL Server
-concurrency tokens. The migration test verifies applied migrations and the
-expiry-notification uniqueness index.
+The first seven use real HTTP endpoints, transactions, and SQL Server
+concurrency behavior. The migration tests apply migrations, verify the
+expiry-notification uniqueness index, exercise the account-security migration,
+and preserve existing balance data through the concurrency-token migration.
 
 ### Card expiry job
 
@@ -61,3 +65,40 @@ The integration test for the expiry job verifies that sales remain unchanged
 and that the expired card leaves the liability total. A separate integration
 test verifies that redemption rejects a card whose expiry is already past even
 when the expiry job has not run.
+
+## 8A-2: Account security
+
+### Email confirmation and password reset
+
+Email confirmation and password reset are disabled by default through
+`Auth:RequireConfirmedEmail` and `Auth:PasswordResetEnabled`. Development and
+Testing register `ConsoleEmailSender`; Production requires a real `IEmailSender`
+at startup whenever either feature is enabled. When both features are disabled,
+Production registers a disabled sender but registration/login do not attempt
+email delivery. The disabled sender fails explicitly if code attempts delivery.
+
+Confirmation tokens live for 24 hours and password-reset tokens for one hour.
+Production confirmation/reset URLs must be HTTPS and use an explicitly allowed
+host. The `forgot-password` response is generic and has a minimum response delay.
+
+### Password-change enforcement
+
+Administrative password resets issue a generated temporary password and mark
+the account `MustChangePassword`. Authenticated API requests are blocked until
+the user changes their password; `POST /api/auth/change-password` is the
+permitted change route. Changing the password clears the flag and revokes
+existing refresh tokens.
+
+### Account security rate limits
+
+The in-memory account security limiter applies per normalized email or user key.
+Its defaults are 5 requests per 60 seconds and are configured through
+`RateLimiting:AccountSecurityPermitLimit` and
+`RateLimiting:AccountSecurityWindowSeconds`. It is process-local, not distributed.
+
+### Migration and verification
+
+`Phase8A2AccountSecurity` adds `AppUser.MustChangePassword`. SQLite integration
+coverage exercises the account-security workflows; the SQL Server gated
+`Phase8A2MigrationAndChangePasswordWorkOnSqlServer` test verifies migration and
+password-change behavior against SQL Server Testcontainers.

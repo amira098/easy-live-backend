@@ -1,12 +1,16 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Common.Middleware;
 using MoneyGrowth.Api.Common.Observability;
+using MoneyGrowth.Api.Persistence;
 using OpenTelemetry.Trace;
 
 namespace MoneyGrowth.UnitTests;
@@ -123,6 +127,88 @@ public sealed class ObservabilityAndConfigurationTests
         ProductionConfiguration.Validate(configuration, environment);
     }
 
+    [Fact]
+    public void ProductionConfiguration_RejectsInvalidResetPasswordUrl()
+    {
+        var environment = new TestHostEnvironment { EnvironmentName = Environments.Production };
+        IConfiguration configuration = Configuration(new Dictionary<string, string?>
+        {
+            ["Jwt:Key"] = "kL4!mN8#pQ2@rS6%vW0&xY3*zA7+bcD9",
+            ["ConnectionStrings:DefaultConnection"] =
+                "Server=tcp:db.example.test,1433;Database=MoneyGrowth;User ID=api;Password=Strong-Database-Password-1!;Encrypt=True;TrustServerCertificate=False",
+            ["Seed:AdminEmail"] = "admin@example.test",
+            ["Seed:AdminPassword"] = "Strong-Admin-Password-2026!",
+            ["Auth:PasswordResetEnabled"] = "true",
+            ["Auth:ResetPasswordUrlTemplate"] =
+                "http://example.test/reset?userId={userId}&token={token}",
+            ["Auth:AllowedResetPasswordHosts"] = "example.test"
+        });
+
+        Assert.Throws<InvalidOperationException>(() =>
+            ProductionConfiguration.Validate(configuration, environment));
+    }
+
+    [Fact]
+    public void EmailSenderConfiguration_RegistersConsoleOnlyInDevelopmentAndTesting()
+    {
+        foreach (string environmentName in new[] { Environments.Development, "Testing" })
+        {
+            var environment = new TestHostEnvironment { EnvironmentName = environmentName };
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IHostEnvironment>(environment);
+            services.AddConfiguredEmailSender(environment);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            Assert.Single(provider.GetServices<IEmailSender>());
+            Assert.IsType<ConsoleEmailSender>(
+                provider.GetRequiredService<IEmailSender>());
+        }
+
+        var production = new TestHostEnvironment { EnvironmentName = Environments.Production };
+        var productionServices = new ServiceCollection();
+        productionServices.AddSingleton<IHostEnvironment>(production);
+        productionServices.AddConfiguredEmailSender(production);
+        using ServiceProvider productionProvider = productionServices.BuildServiceProvider();
+        Assert.DoesNotContain(
+            productionProvider.GetServices<IEmailSender>(),
+            sender => sender is ConsoleEmailSender);
+        Assert.IsType<DisabledEmailSender>(productionProvider.GetRequiredService<IEmailSender>());
+    }
+
+    [Fact]
+    public void EmailSenderConfiguration_FailsFastWithoutRealSenderInProduction()
+    {
+        var environment = new TestHostEnvironment { EnvironmentName = Environments.Production };
+        var settings = new AuthSettings { RequireConfirmedEmail = true };
+        var noSender = new ServiceCollection();
+        Assert.Throws<InvalidOperationException>(() =>
+            EmailSenderConfiguration.Validate(noSender, settings, environment));
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IEmailSender, TestEmailSender>();
+        EmailSenderConfiguration.Validate(services, settings, environment);
+    }
+
+    [Fact]
+    public void AuthTokenProviderOptions_UseExpectedLifetimes()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(
+            Configuration(new Dictionary<string, string?>()));
+        services.AddDbContext<AppDbContext>(options =>
+            options.UseSqlServer(
+                "Server=tcp:localhost,1433;Database=MoneyGrowth;User ID=test;Password=Strong!Password1;Encrypt=True;TrustServerCertificate=False"));
+        services.AddAuth();
+        using ServiceProvider provider = services.BuildServiceProvider();
+        IOptions<EmailConfirmationTokenProviderOptions> confirmationOptions =
+            provider.GetRequiredService<IOptions<EmailConfirmationTokenProviderOptions>>();
+        IOptions<PasswordResetTokenProviderOptions> resetOptions =
+            provider.GetRequiredService<IOptions<PasswordResetTokenProviderOptions>>();
+
+        Assert.Equal(TimeSpan.FromHours(24), confirmationOptions.Value.TokenLifespan);
+        Assert.Equal(TimeSpan.FromHours(1), resetOptions.Value.TokenLifespan);
+    }
+
     private static void AssertNoTracerProvider(Dictionary<string, string?> values)
     {
         var environment = new TestHostEnvironment { EnvironmentName = Environments.Development };
@@ -142,5 +228,11 @@ public sealed class ObservabilityAndConfigurationTests
         public string ApplicationName { get; set; } = "MoneyGrowth.UnitTests";
         public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
         public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    private sealed class TestEmailSender : IEmailSender
+    {
+        public Task SendAsync(EmailMessage message, CancellationToken cancellationToken)
+            => Task.CompletedTask;
     }
 }
