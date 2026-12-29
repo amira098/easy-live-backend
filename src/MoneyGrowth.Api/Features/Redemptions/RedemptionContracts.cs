@@ -69,7 +69,6 @@ public sealed record RedemptionResponse(
     Guid BranchId,
     Guid ProviderId,
     decimal TotalAmount,
-    decimal CommissionPercentSnapshot,
     RedemptionStatus Status,
     string IdempotencyKey,
     DateTimeOffset CreatedAt,

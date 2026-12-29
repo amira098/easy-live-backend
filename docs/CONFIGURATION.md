@@ -56,6 +56,11 @@ The compose profile is for local development, enables startup migrations, disabl
 seeding, and trusts the local SQL Server certificate. Do not use these settings as a
 production template.
 
+The checked-in migrations create the current schema from an empty database. For
+disposable local databases created by an earlier schema, recreate the database
+before applying the edited migration history; the production startup-migration
+default remains disabled.
+
 For production, mount secrets through the platform's secret mechanism and set the
 variables above. Restrict CORS origins, configure only actual trusted proxy addresses,
 and keep OTLP disabled unless a collector is configured.

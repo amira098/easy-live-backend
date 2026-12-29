@@ -406,7 +406,6 @@ public sealed class SqlServerConcurrencyTests
             CategoryId = categoryId,
             Name = $"Concurrency provider {providerId:N}",
             OwnerUserId = customerId,
-            CommissionPercent = 10m,
             IsActive = true
         });
         db.Branches.Add(new Branch
@@ -497,7 +496,6 @@ public sealed class SqlServerConcurrencyTests
             CategoryId = categoryId,
             Name = $"Settlement provider {providerId:N}",
             OwnerUserId = customerId,
-            CommissionPercent = 10m,
             IsActive = true
         };
         var branch = new Branch
@@ -542,7 +540,6 @@ public sealed class SqlServerConcurrencyTests
             Provider = provider,
             CashierUserId = customerId,
             TotalAmount = 10m,
-            CommissionPercentSnapshot = 10m,
             Status = RedemptionStatus.Completed,
             IdempotencyKey = $"settlement-{redemptionId:N}",
             CreatedAt = now,
@@ -652,7 +649,6 @@ public sealed class SqlServerConcurrencyTests
             CategoryId = categoryId,
             Name = $"Reversal provider {providerId:N}",
             OwnerUserId = customerId,
-            CommissionPercent = 10m,
             IsActive = true
         };
         var branch = new Branch
@@ -697,7 +693,6 @@ public sealed class SqlServerConcurrencyTests
             Provider = provider,
             CashierUserId = customerId,
             TotalAmount = 10m,
-            CommissionPercentSnapshot = 10m,
             Status = RedemptionStatus.Completed,
             IdempotencyKey = $"reversal-{redemptionId:N}",
             CreatedAt = now,

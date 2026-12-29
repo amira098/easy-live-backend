@@ -4188,6 +4188,38 @@
         }
       }
     },
+    "/api/wallet/summary": {
+      "get": {
+        "tags": [
+          "MoneyGrowth.Api"
+        ],
+        "summary": "Get the authenticated user's wallet balances",
+        "description": "Returns eligible goods and service credit separately, with service units grouped by service code and category.",
+        "operationId": "GetMyWalletSummary",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletSummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/wallet/transactions": {
       "get": {
         "tags": [
@@ -5983,10 +6015,6 @@
             "type": "string",
             "nullable": true
           },
-          "commissionPercent": {
-            "type": "number",
-            "format": "double"
-          },
           "branches": {
             "type": "array",
             "items": {
@@ -6219,10 +6247,6 @@
           "ownerEmail": {
             "type": "string",
             "nullable": true
-          },
-          "commissionPercent": {
-            "type": "number",
-            "format": "double"
           },
           "isActive": {
             "type": "boolean"
@@ -6692,10 +6716,6 @@
             "type": "string",
             "format": "uuid"
           },
-          "commissionPercent": {
-            "type": "number",
-            "format": "double"
-          },
           "isActive": {
             "type": "boolean"
           },
@@ -6794,10 +6814,6 @@
             "nullable": true
           },
           "totalAmount": {
-            "type": "number",
-            "format": "double"
-          },
-          "commissionPercentSnapshot": {
             "type": "number",
             "format": "double"
           },
@@ -6975,10 +6991,6 @@
             "format": "uuid"
           },
           "totalAmount": {
-            "type": "number",
-            "format": "double"
-          },
-          "commissionPercentSnapshot": {
             "type": "number",
             "format": "double"
           },
@@ -7255,6 +7267,37 @@
         },
         "additionalProperties": false
       },
+      "ServiceUnitsBalanceResponse": {
+        "type": "object",
+        "properties": {
+          "categoryId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "serviceCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "units": {
+            "type": "number",
+            "format": "double"
+          },
+          "nextExpiry": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "cardBreakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletCardBalanceBreakdown"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SetUserRolesRequest": {
         "type": "object",
         "properties": {
@@ -7290,18 +7333,6 @@
             "format": "uuid"
           },
           "amount": {
-            "type": "number",
-            "format": "double"
-          },
-          "commissionPercentSnapshot": {
-            "type": "number",
-            "format": "double"
-          },
-          "commissionAmount": {
-            "type": "number",
-            "format": "double"
-          },
-          "netAmount": {
             "type": "number",
             "format": "double"
           },
@@ -7343,19 +7374,11 @@
             "type": "string",
             "format": "date-time"
           },
-          "grossAmount": {
+          "totalAmount": {
             "type": "number",
             "format": "double"
           },
-          "commissionAmount": {
-            "type": "number",
-            "format": "double"
-          },
-          "netAmount": {
-            "type": "number",
-            "format": "double"
-          },
-          "hasNegativeNet": {
+          "hasNegativeTotal": {
             "type": "boolean"
           },
           "status": {
@@ -7705,10 +7728,6 @@
             "type": "string",
             "nullable": true
           },
-          "commissionPercent": {
-            "type": "number",
-            "format": "double"
-          },
           "isActive": {
             "type": "boolean"
           }
@@ -7874,6 +7893,77 @@
           },
           "mustChangePassword": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WalletCardBalanceBreakdown": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planName": {
+            "type": "string",
+            "nullable": true
+          },
+          "groupType": {
+            "$ref": "#/components/schemas/CardPlanGroupType"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "remainingAmount": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WalletSummaryResponse": {
+        "type": "object",
+        "properties": {
+          "goodsBalance": {
+            "type": "number",
+            "format": "double"
+          },
+          "goodsNextExpiry": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "goodsCardBreakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletCardBalanceBreakdown"
+            },
+            "nullable": true
+          },
+          "serviceBalance": {
+            "type": "number",
+            "format": "double"
+          },
+          "serviceNextExpiry": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "serviceCardBreakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletCardBalanceBreakdown"
+            },
+            "nullable": true
+          },
+          "serviceUnits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceUnitsBalanceResponse"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false

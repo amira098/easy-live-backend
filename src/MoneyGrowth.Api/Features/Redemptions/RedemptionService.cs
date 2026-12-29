@@ -207,7 +207,6 @@ public sealed class RedemptionService(
                         ProviderId = cashier.Provider.Id,
                         CashierUserId = cashierUserId,
                         TotalAmount = plan.TotalAmount,
-                        CommissionPercentSnapshot = cashier.Provider.CommissionPercent,
                         Status = RedemptionStatus.Completed,
                         IdempotencyKey = request.IdempotencyKey,
                         CreatedAt = now
@@ -650,7 +649,6 @@ public sealed class RedemptionService(
             redemption.BranchId,
             redemption.ProviderId,
             redemption.TotalAmount,
-            redemption.CommissionPercentSnapshot,
             redemption.Status,
             redemption.IdempotencyKey,
             redemption.CreatedAt,

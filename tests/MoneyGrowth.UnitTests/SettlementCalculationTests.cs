@@ -20,35 +20,36 @@ public sealed class SettlementCalculationTests
     }
 
     [Fact]
-    public void CommissionUsesEachRedemptionsPercentSnapshot()
+    public void SettlementValueIsTheAmountCalculatedForTheProvider()
     {
-        SettlementLineAmounts first = SettlementMath.CalculateLine(100m, 10m);
-        SettlementLineAmounts second = SettlementMath.CalculateLine(100m, 17.5m);
+        var calculator = new SettlementValueCalculator();
+        var line = new RedemptionLine
+        {
+            UnitPriceSnapshot = 100m,
+            Quantity = 1
+        };
 
-        Assert.Equal(10m, first.CommissionAmount);
-        Assert.Equal(90m, first.NetAmount);
-        Assert.Equal(17.5m, second.CommissionAmount);
-        Assert.Equal(82.5m, second.NetAmount);
+        Assert.Equal(100m, calculator.Calculate(line));
     }
 
     [Fact]
-    public void CommissionRoundingIsHalfAwayFromZero()
+    public void SettlementValueRoundingIsHalfAwayFromZero()
     {
-        SettlementLineAmounts positive = SettlementMath.CalculateLine(0.05m, 10m);
-        SettlementLineAmounts negative = SettlementMath.CalculateLine(-0.05m, 10m);
+        var calculator = new SettlementValueCalculator();
+        var positive = new RedemptionLine { UnitPriceSnapshot = 0.005m, Quantity = 1 };
+        var negative = new RedemptionLine { UnitPriceSnapshot = -0.005m, Quantity = 1 };
 
-        Assert.Equal(0.01m, positive.CommissionAmount);
-        Assert.Equal(-0.01m, negative.CommissionAmount);
+        Assert.Equal(0.01m, calculator.Calculate(positive));
+        Assert.Equal(-0.01m, calculator.Calculate(negative));
     }
 
     [Fact]
-    public void ReversalAdjustmentUsesNegativeAmountCommissionAndNet()
+    public void ReversalAdjustmentUsesTheNegativeSettlementValue()
     {
-        SettlementLineAmounts adjustment = SettlementMath.CalculateLine(-100m, 10m);
+        var calculator = new SettlementValueCalculator();
+        var line = new RedemptionLine { UnitPriceSnapshot = 100m, Quantity = 1 };
 
-        Assert.Equal(-100m, adjustment.Amount);
-        Assert.Equal(-10m, adjustment.CommissionAmount);
-        Assert.Equal(-90m, adjustment.NetAmount);
+        Assert.Equal(-100m, -calculator.Calculate(line));
     }
 
     [Fact]

@@ -66,6 +66,7 @@ public static class AuthExtensions
 
         services.AddSingleton<ITokenService, TokenService>();
         services.AddSingleton<IAccountSecurityRateLimiter, AccountSecurityRateLimiter>();
+        services.AddSingleton<IAuthDelay, AuthDelay>();
         services.AddScoped<ICurrentUser, CurrentUser>();
         services.AddScoped<AuthService>();
 

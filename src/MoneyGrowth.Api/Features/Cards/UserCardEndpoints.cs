@@ -155,6 +155,97 @@ public sealed class UserCardEndpoints : IEndpoint
             .Produces<IReadOnlyList<UserCardResponse>>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
 
+        app.MapGet("/api/wallet/summary", async (
+            ICurrentUser currentUser,
+            AppDbContext db,
+            TimeProvider timeProvider,
+            CancellationToken ct) =>
+        {
+            if (currentUser.UserId is not { } userId)
+            {
+                throw new AppException(
+                    StatusCodes.Status401Unauthorized,
+                    "Unauthorized",
+                    "Not authenticated.");
+            }
+
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            List<UserCard> cards = await db.UserCards
+                .AsNoTracking()
+                .Include(card => card.Balances)
+                .Where(card =>
+                    card.UserId == userId &&
+                    card.Status == UserCardStatus.Active)
+                .ToListAsync(ct);
+            cards = cards
+                .Where(card => card.ExpiresAt == null || card.ExpiresAt > now)
+                .ToList();
+
+            List<WalletCardBalanceBreakdown> goodsCards = GetCardBreakdown(
+                cards,
+                CardPlanEntitlementKind.GoodsCredit);
+            List<WalletCardBalanceBreakdown> serviceCards = GetCardBreakdown(
+                cards,
+                CardPlanEntitlementKind.ServiceCredit);
+            List<ServiceUnitsBalanceResponse> serviceUnits = cards
+                .SelectMany(card => card.Balances
+                    .Where(balance => balance.Kind == CardPlanEntitlementKind.ServiceUnits)
+                    .Select(balance => new
+                    {
+                        Card = card,
+                        Balance = balance
+                    }))
+                .GroupBy(item => new
+                {
+                    item.Balance.CategoryId,
+                    ServiceCode = item.Balance.ServiceCode?.ToUpperInvariant()
+                })
+                .Select(group =>
+                {
+                    List<WalletCardBalanceBreakdown> breakdown = group
+                        .GroupBy(item => item.Card.Id)
+                        .Select(cardGroup =>
+                        {
+                            UserCard card = cardGroup.First().Card;
+                            return new WalletCardBalanceBreakdown(
+                                card.Id,
+                                card.PlanName,
+                                card.GroupType,
+                                card.ExpiresAt,
+                                cardGroup.Sum(item => item.Balance.RemainingAmount));
+                        })
+                        .OrderBy(item => item.ExpiresAt)
+                        .ThenBy(item => item.CardId)
+                        .ToList();
+                    return new ServiceUnitsBalanceResponse(
+                        group.Key.CategoryId,
+                        group.First().Balance.ServiceCode,
+                        group.Sum(item => item.Balance.RemainingAmount),
+                        breakdown.Where(item => item.RemainingAmount > 0m)
+                            .Select(item => item.ExpiresAt)
+                            .Where(expiry => expiry.HasValue)
+                            .Min(),
+                        breakdown);
+                })
+                .OrderBy(item => item.CategoryId)
+                .ThenBy(item => item.ServiceCode)
+                .ToList();
+
+            return Results.Ok(new WalletSummaryResponse(
+                goodsCards.Sum(item => item.RemainingAmount),
+                GetNextExpiry(goodsCards),
+                goodsCards,
+                serviceCards.Sum(item => item.RemainingAmount),
+                GetNextExpiry(serviceCards),
+                serviceCards,
+                serviceUnits));
+        })
+            .WithName("GetMyWalletSummary")
+            .WithSummary("Get the authenticated user's wallet balances")
+            .WithDescription("Returns eligible goods and service credit separately, with service units grouped by service code and category.")
+            .Produces<WalletSummaryResponse>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
         app.MapGet("/api/wallet/transactions", async (
             ICurrentUser currentUser,
             Guid? cardId,
@@ -246,6 +337,36 @@ public sealed class UserCardEndpoints : IEndpoint
                     balance.InitialAmount,
                     balance.RemainingAmount))
                 .ToList());
+
+    private static List<WalletCardBalanceBreakdown> GetCardBreakdown(
+        IEnumerable<UserCard> cards,
+        CardPlanEntitlementKind kind)
+        => cards
+            .SelectMany(card => card.Balances
+                .Where(balance => balance.Kind == kind)
+                .Select(balance => new { Card = card, Balance = balance }))
+            .GroupBy(item => item.Card.Id)
+            .Select(group =>
+            {
+                UserCard card = group.First().Card;
+                return new WalletCardBalanceBreakdown(
+                    card.Id,
+                    card.PlanName,
+                    card.GroupType,
+                    card.ExpiresAt,
+                    group.Sum(item => item.Balance.RemainingAmount));
+            })
+            .OrderBy(item => item.ExpiresAt)
+            .ThenBy(item => item.CardId)
+            .ToList();
+
+    private static DateTimeOffset? GetNextExpiry(
+        IEnumerable<WalletCardBalanceBreakdown> balances)
+        => balances
+            .Where(balance => balance.RemainingAmount > 0m)
+            .Select(balance => balance.ExpiresAt)
+            .Where(expiry => expiry.HasValue)
+            .Min();
 
     private static LedgerEntryResponse ToLedger(LedgerEntry entry)
         => new(

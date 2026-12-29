@@ -231,7 +231,6 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 Name = request.Name,
                 LogoUrl = request.LogoUrl,
                 OwnerUserId = owner.Id,
-                CommissionPercent = request.CommissionPercent,
                 IsActive = request.IsActive
             };
             db.Providers.Add(provider);
@@ -287,7 +286,6 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             provider.CategoryId = request.CategoryId;
             provider.Name = request.Name;
             provider.LogoUrl = request.LogoUrl;
-            provider.CommissionPercent = request.CommissionPercent;
             provider.IsActive = request.IsActive;
             if (isBeingDisabled)
             {
@@ -553,7 +551,7 @@ public sealed class AdminCatalogEndpoints : IEndpoint
 
     private static ProviderResponse ToProvider(Provider provider, string? temporaryPassword = null)
         => new(provider.Id, provider.CategoryId, provider.Name, provider.LogoUrl, provider.OwnerUserId,
-            provider.CommissionPercent, provider.IsActive, provider.CreatedAt, provider.UpdatedAt,
+            provider.IsActive, provider.CreatedAt, provider.UpdatedAt,
             temporaryPassword);
 
     private static BranchResponse ToBranch(Branch branch)

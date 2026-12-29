@@ -17,7 +17,11 @@ public sealed class RedemptionAllocationPlannerTests
             CatalogItemType.Goods,
             12m,
             2,
-            [Balance(CardPlanEntitlementKind.GoodsCredit, 24m)]);
+            [
+                Balance(CardPlanEntitlementKind.ServiceCredit, 100m),
+                Balance(CardPlanEntitlementKind.ServiceUnits, 5m, serviceCode: "WASH"),
+                Balance(CardPlanEntitlementKind.GoodsCredit, 24m)
+            ]);
 
         Assert.True(plan.IsFullyCovered);
         Assert.Equal(24m, plan.TotalAmount);
@@ -34,6 +38,7 @@ public sealed class RedemptionAllocationPlannerTests
             5m,
             3,
             [
+                Balance(CardPlanEntitlementKind.GoodsCredit, 100m),
                 Balance(CardPlanEntitlementKind.ServiceCredit, 10m),
                 Balance(CardPlanEntitlementKind.ServiceUnits, 1m, serviceCode: "WASH")
             ],

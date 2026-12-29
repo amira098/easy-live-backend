@@ -19,17 +19,16 @@ public sealed class CatalogValidatorTests
     }
 
     [Fact]
-    public void ProviderValidator_RejectsInvalidEmailAndCommission()
+    public void ProviderValidator_RejectsInvalidRequiredFields()
     {
         var validator = new CreateProviderRequestValidator();
 
         FluentValidation.Results.ValidationResult result = validator.Validate(
-            new CreateProviderRequest(Guid.Empty, "", null, "bad-email", 101m));
+            new CreateProviderRequest(Guid.Empty, "", null, "bad-email"));
 
         Assert.Contains(result.Errors, error => error.PropertyName == "CategoryId");
         Assert.Contains(result.Errors, error => error.PropertyName == "Name");
         Assert.Contains(result.Errors, error => error.PropertyName == "OwnerEmail");
-        Assert.Contains(result.Errors, error => error.PropertyName == "CommissionPercent");
     }
 
     [Fact]

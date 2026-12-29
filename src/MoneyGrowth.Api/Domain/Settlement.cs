@@ -21,9 +21,7 @@ public sealed class Settlement : BaseEntity
     public DateOnly PeriodEnd { get; set; }
     public DateTimeOffset PeriodStartUtc { get; set; }
     public DateTimeOffset PeriodEndUtc { get; set; }
-    public decimal GrossAmount { get; set; }
-    public decimal CommissionAmount { get; set; }
-    public decimal NetAmount { get; set; }
+    public decimal TotalAmount { get; set; }
     public SettlementStatus Status { get; set; } = SettlementStatus.Draft;
     public DateTimeOffset? ApprovedAt { get; set; }
     public Guid? ApprovedBy { get; set; }
@@ -36,7 +34,7 @@ public sealed class Settlement : BaseEntity
     public byte[] RowVersion { get; set; } = [1];
     public ICollection<SettlementLine> Lines { get; set; } = [];
 
-    public bool HasNegativeNet => NetAmount < 0m;
+    public bool HasNegativeTotal => TotalAmount < 0m;
 
     public void AdvanceRowVersion()
         => RowVersion = Guid.CreateVersion7().ToByteArray();
@@ -50,9 +48,6 @@ public sealed class SettlementLine : BaseEntity
     public Guid RedemptionId { get; set; }
     public Redemption Redemption { get; set; } = null!;
     public decimal Amount { get; set; }
-    public decimal CommissionPercentSnapshot { get; set; }
-    public decimal CommissionAmount { get; set; }
-    public decimal NetAmount { get; set; }
     public string? ReversalReason { get; set; }
 }
 

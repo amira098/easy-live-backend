@@ -70,6 +70,7 @@ Login ناجح
 | Plans/entitlements | `GET /api/card-plan-groups/{id}/plans` | يعيد `CardPlanResponse[]` |
 | Purchase | `POST /api/cards/purchase` | ينشئ بطاقة `PendingPayment` |
 | My cards | `GET /api/cards/my` | بطاقات وأرصدة داخل كل بطاقة |
+| Wallet summary | `GET /api/wallet/summary` | أرصدة goods والخدمات منفصلة ووحدات الخدمة حسب النوع والفئة |
 | Wallet ledger | `GET /api/wallet/transactions?cardId=&from=&to=&page=&pageSize=` | Paged |
 | Create QR | `POST /api/redemptions/qr` | الرد يحتوي `Token` raw مرة واحدة |
 | QR status polling | `GET /api/redemptions/qr/{tokenId}/status` | لا ترسل raw token كـ route |
@@ -324,7 +325,6 @@ Response `200`:
       "id": "22222222-2222-4222-8222-222222222222",
       "name": "Example provider",
       "logoUrl": null,
-      "commissionPercent": 25.0,
       "branches": []
     }
   ],
@@ -471,6 +471,57 @@ Authorization: Bearer <accessToken>
 ```
 
 ```http
+GET /api/wallet/summary
+Authorization: Bearer <accessToken>
+```
+
+Response `200` separates money from service-unit quantities:
+
+```json
+{
+  "goodsBalance": 80.00,
+  "goodsNextExpiry": "2027-01-27T10:35:00+00:00",
+  "goodsCardBreakdown": [
+    {
+      "cardId": "77777777-7777-4777-8777-777777777777",
+      "planName": "Example plan",
+      "groupType": "Group",
+      "expiresAt": "2027-01-27T10:35:00+00:00",
+      "remainingAmount": 80.00
+    }
+  ],
+  "serviceBalance": 25.00,
+  "serviceNextExpiry": "2027-01-27T10:35:00+00:00",
+  "serviceCardBreakdown": [
+    {
+      "cardId": "77777777-7777-4777-8777-777777777777",
+      "planName": "Example plan",
+      "groupType": "Group",
+      "expiresAt": "2027-01-27T10:35:00+00:00",
+      "remainingAmount": 25.00
+    }
+  ],
+  "serviceUnits": [
+    {
+      "categoryId": null,
+      "serviceCode": "WASH",
+      "units": 2.00,
+      "nextExpiry": "2027-01-27T10:35:00+00:00",
+      "cardBreakdown": [
+        {
+          "cardId": "77777777-7777-4777-8777-777777777777",
+          "planName": "Example plan",
+          "groupType": "Group",
+          "expiresAt": "2027-01-27T10:35:00+00:00",
+          "remainingAmount": 2.00
+        }
+      ]
+    }
+  ]
+}
+```
+
+```http
 GET /api/wallet/transactions?cardId=77777777-7777-4777-8777-777777777777&page=1&pageSize=20
 Authorization: Bearer <accessToken>
 ```
@@ -494,7 +545,7 @@ Response `200` من نوع `LedgerEntryResponse[]`، مثال:
 ]
 ```
 
-ملاحظة: Endpoint wallet يرجع array، وليس PagedResult، رغم دعم query paging.
+يرجع ledger `PagedResult` بما في ذلك `items`, `page`, `pageSize`, و`totalCount`.
 
 ### 7.9 Create/status QR
 
@@ -622,7 +673,6 @@ Confirm response `200`:
   "branchId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
   "providerId": "22222222-2222-4222-8222-222222222222",
   "totalAmount": 20.00,
-  "commissionPercentSnapshot": 25.0,
   "status": "Completed",
   "idempotencyKey": "cashier-branch-20261228-0001",
   "createdAt": "2026-12-28T10:40:00+00:00",

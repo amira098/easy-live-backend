@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -159,39 +158,51 @@ public sealed class AccountSecurityTests
     public async Task ForgotPassword_SameResponseForExistingUnknownAndDisabled()
     {
         var sender = new CapturingEmailSender();
+        var rateLimiter = new CapturingAccountSecurityRateLimiter();
+        var authDelay = new CapturingAuthDelay();
         using var factory = new ApiFactory();
         factory.ConfigureTestSettings(
             passwordResetEnabled: true,
             emailSender: sender,
+            accountSecurityRateLimiter: rateLimiter,
+            authDelay: authDelay,
+            timeProvider: new FrozenElapsedTimeProvider(),
             authPermitLimit: 1000,
             accountSecurityPermitLimit: 1000);
         string existingEmail = NewEmail();
+        string unknownEmail = NewEmail();
         string disabledEmail = NewEmail();
         await CreateUserAsync(factory, existingEmail, Password);
         await CreateUserAsync(factory, disabledEmail, Password, isActive: false);
         using HttpClient client = factory.CreateClient();
 
-        (HttpResponseMessage existing, TimeSpan existingElapsed) =
-            await PostForgotAsync(client, existingEmail);
-        (HttpResponseMessage unknown, TimeSpan unknownElapsed) =
-            await PostForgotAsync(client, NewEmail());
-        (HttpResponseMessage disabled, TimeSpan disabledElapsed) =
-            await PostForgotAsync(client, disabledEmail);
+        using HttpResponseMessage existing = await PostForgotAsync(client, existingEmail);
+        using HttpResponseMessage unknown = await PostForgotAsync(client, unknownEmail);
+        using HttpResponseMessage disabled = await PostForgotAsync(client, disabledEmail);
 
         Assert.Equal(HttpStatusCode.NoContent, existing.StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, unknown.StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, disabled.StatusCode);
+        Assert.Equal(existing.StatusCode, unknown.StatusCode);
+        Assert.Equal(existing.StatusCode, disabled.StatusCode);
+        string existingBody = await existing.Content.ReadAsStringAsync();
+        Assert.Equal(existingBody, await unknown.Content.ReadAsStringAsync());
+        Assert.Equal(existingBody, await disabled.Content.ReadAsStringAsync());
+        Assert.All(
+            new[] { existing, unknown, disabled },
+            response => Assert.True(response.Headers.Contains("X-Correlation-Id")));
+        Assert.Equal(GetRelevantHeaders(existing), GetRelevantHeaders(unknown));
+        Assert.Equal(GetRelevantHeaders(existing), GetRelevantHeaders(disabled));
         Assert.Equal(
-            await existing.Content.ReadAsStringAsync(),
-            await unknown.Content.ReadAsStringAsync());
-        Assert.Equal(
-            await existing.Content.ReadAsStringAsync(),
-            await disabled.Content.ReadAsStringAsync());
-        Assert.True(
-            Math.Abs((existingElapsed - unknownElapsed).TotalMilliseconds) < 500);
-        Assert.True(
-            Math.Abs((existingElapsed - disabledElapsed).TotalMilliseconds) < 500);
-        Assert.Single(sender.Messages);
+            new[]
+            {
+                $"email:{existingEmail.Trim().ToLowerInvariant()}",
+                $"email:{unknownEmail.Trim().ToLowerInvariant()}",
+                $"email:{disabledEmail.Trim().ToLowerInvariant()}"
+            },
+            rateLimiter.Keys);
+        Assert.Equal(3, authDelay.RequestedDelays.Count);
+        Assert.All(authDelay.RequestedDelays, delay => Assert.Equal(TimeSpan.FromSeconds(1), delay));
+        EmailMessage capturedEmail = Assert.Single(sender.Messages);
+        Assert.Equal(existingEmail, capturedEmail.ToEmail);
     }
 
     [Fact]
@@ -462,17 +473,24 @@ public sealed class AccountSecurityTests
             unknownProblem.GetProperty("detail").GetString());
     }
 
-    private static async Task<(HttpResponseMessage Response, TimeSpan Elapsed)> PostForgotAsync(
+    private static async Task<HttpResponseMessage> PostForgotAsync(
         HttpClient client,
         string email)
     {
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        HttpResponseMessage response = await client.PostAsJsonAsync(
+        return await client.PostAsJsonAsync(
             "/api/auth/forgot-password",
             new ForgotPasswordRequest(email));
-        stopwatch.Stop();
-        return (response, stopwatch.Elapsed);
     }
+
+    private static string[] GetRelevantHeaders(HttpResponseMessage response)
+        => response.Headers
+            .Concat(response.Content.Headers)
+            .Where(header =>
+                !string.Equals(header.Key, "Date", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(header.Key, "X-Correlation-Id", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(header => header.Value.Select(value => $"{header.Key}:{value}"))
+            .OrderBy(header => header, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     private static async Task<HttpResponseMessage> SendMeAsync(
         HttpClient client,
@@ -562,6 +580,33 @@ public sealed class AccountSecurityTests
     }
 
     private static string NewEmail() => $"security-{Guid.NewGuid():N}@example.com";
+
+    private sealed class CapturingAccountSecurityRateLimiter : IAccountSecurityRateLimiter
+    {
+        public List<string> Keys { get; } = [];
+
+        public bool TryAcquire(string key)
+        {
+            Keys.Add(key);
+            return true;
+        }
+    }
+
+    private sealed class CapturingAuthDelay : IAuthDelay
+    {
+        public List<TimeSpan> RequestedDelays { get; } = [];
+
+        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            RequestedDelays.Add(delay);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FrozenElapsedTimeProvider : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
+    }
 
     private sealed class CapturingEmailSender : IEmailSender
     {

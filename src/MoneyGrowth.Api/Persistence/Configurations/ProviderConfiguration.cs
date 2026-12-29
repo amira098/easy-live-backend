@@ -11,7 +11,6 @@ public sealed class ProviderConfiguration : BaseEntityConfiguration<Provider>
         builder.ToTable("Providers");
         builder.Property(provider => provider.Name).IsRequired().HasMaxLength(150);
         builder.Property(provider => provider.LogoUrl).HasMaxLength(2048);
-        builder.Property(provider => provider.CommissionPercent).HasPrecision(5, 2);
         builder.Property(provider => provider.OwnerUserId).IsRequired();
         builder.Property(provider => provider.IsActive).IsRequired();
         builder.HasIndex(provider => provider.CategoryId);

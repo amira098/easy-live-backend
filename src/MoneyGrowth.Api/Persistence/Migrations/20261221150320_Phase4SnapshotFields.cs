@@ -10,10 +10,13 @@ public partial class Phase4SnapshotFields : Migration
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            string stringType = migrationBuilder.ActiveProvider == "Microsoft.EntityFrameworkCore.Sqlite"
+                ? "TEXT"
+                : "nvarchar(max)";
             migrationBuilder.AddColumn<string>(
                 name: "EntitlementsSnapshot",
                 table: "UserCards",
-                type: "nvarchar(max)",
+                type: stringType,
                 nullable: false,
                 defaultValue: "");
 

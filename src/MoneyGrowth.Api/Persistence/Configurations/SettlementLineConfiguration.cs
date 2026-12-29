@@ -15,9 +15,6 @@ public sealed class SettlementLineConfiguration : BaseEntityConfiguration<Settle
             .HasConversion(new EnumToStringConverter<SettlementLineKind>())
             .HasMaxLength(30);
         builder.Property(line => line.Amount).HasPrecision(18, 2);
-        builder.Property(line => line.CommissionPercentSnapshot).HasPrecision(5, 2);
-        builder.Property(line => line.CommissionAmount).HasPrecision(18, 2);
-        builder.Property(line => line.NetAmount).HasPrecision(18, 2);
         builder.Property(line => line.ReversalReason).HasMaxLength(2000);
         builder.HasIndex(line => line.SettlementId);
         builder.HasIndex(line => line.RedemptionId, "UX_SettlementLines_Redemption")

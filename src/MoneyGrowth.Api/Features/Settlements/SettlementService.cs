@@ -130,34 +130,22 @@ public sealed class SettlementService(
                     foreach (Redemption redemption in eligibleRedemptions)
                     {
                         decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
-                        SettlementLineAmounts amounts = SettlementMath.CalculateLine(
-                            amount,
-                            redemption.CommissionPercentSnapshot);
                         settlement.Lines.Add(new SettlementLine
                         {
                             Kind = SettlementLineKind.Redemption,
                             RedemptionId = redemption.Id,
-                            Amount = amounts.Amount,
-                            CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
-                            CommissionAmount = amounts.CommissionAmount,
-                            NetAmount = amounts.NetAmount
+                            Amount = amount
                         });
                     }
 
                     foreach (Redemption redemption in adjustmentCandidates)
                     {
                         decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
-                        SettlementLineAmounts amounts = SettlementMath.CalculateLine(
-                            -amount,
-                            redemption.CommissionPercentSnapshot);
                         settlement.Lines.Add(new SettlementLine
                         {
                             Kind = SettlementLineKind.ReversalAdjustment,
                             RedemptionId = redemption.Id,
-                            Amount = amounts.Amount,
-                            CommissionPercentSnapshot = redemption.CommissionPercentSnapshot,
-                            CommissionAmount = amounts.CommissionAmount,
-                            NetAmount = amounts.NetAmount,
+                            Amount = -amount,
                             ReversalReason = redemption.ReversalReason
                         });
                     }
@@ -324,7 +312,7 @@ public sealed class SettlementService(
                 return NotificationFactory.SettlementPaid(
                     settlement.Provider.OwnerUserId,
                     settlement.Id,
-                    settlement.NetAmount,
+                    settlement.TotalAmount,
                     settlement.Provider.Name,
                     now);
             },
@@ -379,16 +367,13 @@ public sealed class SettlementService(
         }
 
         var csv = new StringBuilder();
-        csv.AppendLine("Kind,ProviderName,RedemptionId,Amount,CommissionPercentSnapshot,CommissionAmount,NetAmount,ReversalReason");
+        csv.AppendLine("Kind,ProviderName,RedemptionId,Amount,ReversalReason");
         foreach (SettlementLine line in settlement.Lines.OrderBy(line => line.CreatedAt))
         {
             csv.Append(Csv(line.Kind.ToString())).Append(',')
                 .Append(Csv(settlement.Provider.Name)).Append(',')
                 .Append(Csv(line.RedemptionId.ToString("D"))).Append(',')
                 .Append(line.Amount.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
-                .Append(line.CommissionPercentSnapshot.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
-                .Append(line.CommissionAmount.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
-                .Append(line.NetAmount.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
                 .AppendLine(Csv(line.ReversalReason ?? line.Redemption?.ReversalReason ?? string.Empty));
         }
 
@@ -476,12 +461,8 @@ public sealed class SettlementService(
 
     private static void RecalculateTotals(Settlement settlement)
     {
-        settlement.GrossAmount = SettlementMath.RoundMoney(
+        settlement.TotalAmount = SettlementMath.RoundMoney(
             settlement.Lines.Sum(line => line.Amount));
-        settlement.CommissionAmount = SettlementMath.RoundMoney(
-            settlement.Lines.Sum(line => line.CommissionAmount));
-        settlement.NetAmount = SettlementMath.RoundMoney(
-            settlement.Lines.Sum(line => line.NetAmount));
     }
 
     private static object Snapshot(Settlement settlement, string? providerName = null)
@@ -496,10 +477,8 @@ public sealed class SettlementService(
             settlement.PeriodEndUtc,
             settlement.Status,
             settlement.CreatedAt,
-            settlement.GrossAmount,
-            settlement.CommissionAmount,
-            settlement.NetAmount,
-            settlement.HasNegativeNet,
+            settlement.TotalAmount,
+            settlement.HasNegativeTotal,
             settlement.ApprovedAt,
             settlement.ApprovedBy,
             settlement.PaidAt,
@@ -512,9 +491,6 @@ public sealed class SettlementService(
                 line.RedemptionId,
                 line.Kind,
                 line.Amount,
-                line.CommissionPercentSnapshot,
-                line.CommissionAmount,
-                line.NetAmount,
                 ReversalReason = line.ReversalReason ?? line.Redemption?.ReversalReason
             })
         };

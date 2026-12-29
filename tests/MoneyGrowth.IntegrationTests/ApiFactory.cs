@@ -35,6 +35,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     private int? ReadRetentionDays { get; set; }
     private TimeProvider? TestTimeProvider { get; set; }
     private IEmailSender? TestEmailSender { get; set; }
+    private IAccountSecurityRateLimiter? TestAccountSecurityRateLimiter { get; set; }
+    private IAuthDelay? TestAuthDelay { get; set; }
     private ILoggerProvider? TestLoggerProvider { get; set; }
     private bool? RequireConfirmedEmail { get; set; }
     private bool? PasswordResetEnabled { get; set; }
@@ -50,6 +52,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         int? readRetentionDays = null,
         TimeProvider? timeProvider = null,
         IEmailSender? emailSender = null,
+        IAccountSecurityRateLimiter? accountSecurityRateLimiter = null,
+        IAuthDelay? authDelay = null,
         ILoggerProvider? loggerProvider = null,
         bool? requireConfirmedEmail = null,
         bool? passwordResetEnabled = null,
@@ -68,6 +72,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         ReadRetentionDays = readRetentionDays;
         TestTimeProvider = timeProvider;
         TestEmailSender = emailSender;
+        TestAccountSecurityRateLimiter = accountSecurityRateLimiter;
+        TestAuthDelay = authDelay;
         TestLoggerProvider = loggerProvider;
         RequireConfirmedEmail = requireConfirmedEmail;
         PasswordResetEnabled = passwordResetEnabled;
@@ -150,6 +156,18 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             {
                 services.RemoveAll<IEmailSender>();
                 services.AddSingleton(TestEmailSender);
+            }
+
+            if (TestAccountSecurityRateLimiter is not null)
+            {
+                services.RemoveAll<IAccountSecurityRateLimiter>();
+                services.AddSingleton(TestAccountSecurityRateLimiter);
+            }
+
+            if (TestAuthDelay is not null)
+            {
+                services.RemoveAll<IAuthDelay>();
+                services.AddSingleton(TestAuthDelay);
             }
 
             if (TestLoggerProvider is not null)

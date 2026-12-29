@@ -24,14 +24,12 @@ public sealed record CreateProviderRequest(
     string Name,
     string? LogoUrl,
     string OwnerEmail,
-    decimal CommissionPercent,
     bool IsActive = true);
 
 public sealed record UpdateProviderRequest(
     Guid CategoryId,
     string Name,
     string? LogoUrl,
-    decimal CommissionPercent,
     bool IsActive);
 
 public sealed record ProviderResponse(
@@ -40,7 +38,6 @@ public sealed record ProviderResponse(
     string Name,
     string? LogoUrl,
     Guid OwnerUserId,
-    decimal CommissionPercent,
     bool IsActive,
     DateTimeOffset CreatedAt,
     DateTimeOffset? UpdatedAt,
@@ -89,5 +86,4 @@ public sealed record CatalogProviderResponse(
     Guid Id,
     string Name,
     string? LogoUrl,
-    decimal CommissionPercent,
     IReadOnlyList<BranchResponse> Branches);

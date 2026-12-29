@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -17,6 +16,7 @@ public sealed class AuthService(
     IOptions<AuthSettings> authSettings,
     IEmailSender emailSender,
     IAccountSecurityRateLimiter accountSecurityRateLimiter,
+    IAuthDelay authDelay,
     TimeProvider timeProvider,
     ILogger<AuthService> logger)
 {
@@ -329,17 +329,17 @@ public sealed class AuthService(
             throw RateLimitExceeded();
         }
 
-        Stopwatch stopwatch = Stopwatch.StartNew();
+        long startTimestamp = timeProvider.GetTimestamp();
         AppUser? user = await userManager.FindByEmailAsync(email);
         if (authSettings.Value.PasswordResetEnabled && user is { IsActive: true })
         {
             await SendPasswordResetEmailSafelyAsync(user, cancellationToken);
         }
 
-        TimeSpan remaining = TimeSpan.FromSeconds(1) - stopwatch.Elapsed;
+        TimeSpan remaining = TimeSpan.FromSeconds(1) - timeProvider.GetElapsedTime(startTimestamp);
         if (remaining > TimeSpan.Zero)
         {
-            await Task.Delay(remaining, cancellationToken);
+            await authDelay.DelayAsync(remaining, cancellationToken);
         }
     }
 

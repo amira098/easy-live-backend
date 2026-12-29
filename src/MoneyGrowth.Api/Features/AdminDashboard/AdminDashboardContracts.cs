@@ -158,9 +158,7 @@ public sealed record SettlementSummaryReportRow(
     string ProviderName,
     SettlementStatus Status,
     int SettlementCount,
-    decimal GrossAmount,
-    decimal CommissionAmount,
-    decimal NetAmount,
+    decimal TotalAmount,
     decimal UnpaidAmountOwed);
 
 /// <summary>One audit record returned to administrators.</summary>

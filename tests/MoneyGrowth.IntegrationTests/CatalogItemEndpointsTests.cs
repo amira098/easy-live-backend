@@ -168,7 +168,6 @@ public sealed class CatalogItemEndpointsTests(ApiFactory factory)
             CategoryId = category.Id,
             Name = $"{name}-{Guid.NewGuid():N}",
             OwnerUserId = owner.Id,
-            CommissionPercent = 10m,
             IsActive = true
         };
         db.Providers.Add(provider);

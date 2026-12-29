@@ -370,17 +370,9 @@ public sealed class AdminReportingService(
             totalRows,
             [
                 new ReportMetricTotal(
-                    "GrossAmount",
+                    "TotalAmount",
                     "currency",
-                    SettlementMath.RoundMoney(ordered.Sum(row => row.GrossAmount))),
-                new ReportMetricTotal(
-                    "CommissionAmount",
-                    "currency",
-                    SettlementMath.RoundMoney(ordered.Sum(row => row.CommissionAmount))),
-                new ReportMetricTotal(
-                    "NetAmount",
-                    "currency",
-                    SettlementMath.RoundMoney(ordered.Sum(row => row.NetAmount))),
+                    SettlementMath.RoundMoney(ordered.Sum(row => row.TotalAmount))),
                 new ReportMetricTotal(
                     "UnpaidAmountOwed",
                     "currency",
@@ -506,7 +498,7 @@ public sealed class AdminReportingService(
                 reportName,
                 exportFilters,
                 adminUserId,
-                "RowType,ProviderId,ProviderName,Status,SettlementCount,GrossAmount,CommissionAmount,NetAmount,UnpaidAmountOwed",
+                "RowType,ProviderId,ProviderName,Status,SettlementCount,TotalAmount,UnpaidAmountOwed",
                 GetSettlementSummaryAsync,
                 (metadata, token) => GetSettlementSummaryCsvRowsAsync(filters, metadata, token),
                 (row, _) => CsvRow(
@@ -515,9 +507,7 @@ public sealed class AdminReportingService(
                     row.ProviderName,
                     row.Status.ToString(),
                     NumberCell(row.SettlementCount.ToString(CultureInfo.InvariantCulture)),
-                    NumberCell(Money(row.GrossAmount)),
-                    NumberCell(Money(row.CommissionAmount)),
-                    NumberCell(Money(row.NetAmount)),
+                    NumberCell(Money(row.TotalAmount)),
                     NumberCell(Money(row.UnpaidAmountOwed))),
                 page => [
                     CsvRow(
@@ -526,9 +516,7 @@ public sealed class AdminReportingService(
                         "",
                         "",
                         "",
-                        MetricValue(page, "GrossAmount"),
-                        MetricValue(page, "CommissionAmount"),
-                        MetricValue(page, "NetAmount"),
+                        MetricValue(page, "TotalAmount"),
                         MetricValue(page, "UnpaidAmountOwed"))
                 ],
                 ct),
@@ -776,9 +764,7 @@ public sealed class AdminReportingService(
                 settlement.ProviderId,
                 provider.Name,
                 settlement.Status,
-                settlement.GrossAmount,
-                settlement.CommissionAmount,
-                settlement.NetAmount))
+                settlement.TotalAmount))
             .ToListAsync(ct);
 
         return events
@@ -788,12 +774,10 @@ public sealed class AdminReportingService(
                 group.Key.ProviderName,
                 group.Key.Status,
                 group.Count(),
-                group.Sum(item => item.GrossAmount),
-                group.Sum(item => item.CommissionAmount),
-                group.Sum(item => item.NetAmount),
+                group.Sum(item => item.TotalAmount),
                 group.Key.Status == SettlementStatus.Paid
                     ? 0m
-                    : group.Sum(item => item.NetAmount)))
+                    : group.Sum(item => item.TotalAmount)))
             .ToList();
     }
 
@@ -1291,11 +1275,9 @@ public sealed class AdminReportingService(
                    grouped.Key.Name,
                    grouped.Key.Status,
                    grouped.Count(),
-                   grouped.Sum(item => item.GrossAmount),
-                   grouped.Sum(item => item.CommissionAmount),
-                   grouped.Sum(item => item.NetAmount),
+                   grouped.Sum(item => item.TotalAmount),
                    grouped.Key.Status != SettlementStatus.Paid
-                       ? grouped.Sum(item => item.NetAmount)
+                       ? grouped.Sum(item => item.TotalAmount)
                        : 0m);
     }
 
@@ -1532,9 +1514,7 @@ public sealed class AdminReportingService(
         Guid ProviderId,
         string ProviderName,
         SettlementStatus Status,
-        decimal GrossAmount,
-        decimal CommissionAmount,
-        decimal NetAmount);
+        decimal TotalAmount);
 
     private sealed record CategoryAggregate(
         Guid CategoryId,

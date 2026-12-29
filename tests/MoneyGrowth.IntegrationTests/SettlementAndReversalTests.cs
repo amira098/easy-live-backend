@@ -118,6 +118,10 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.Conflict, invalidTransition.StatusCode);
         Assert.Equal(HttpStatusCode.OK, export.StatusCode);
         Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, csv[..3]);
+        Assert.StartsWith(
+            "Kind,ProviderName,RedemptionId,Amount,ReversalReason",
+            csvText,
+            StringComparison.Ordinal);
         Assert.Contains(fixture.RedemptionId.ToString(), csvText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
             "\"'=HYPERLINK(\"\"https://example.test\"\",\"\"unsafe\"\")\"",
@@ -178,8 +182,7 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
         SettlementLineResponse adjustment = Assert.Single(adjustmentSettlement.ReversalAdjustments);
         Assert.Equal(fixture.RedemptionId, adjustment.RedemptionId);
         Assert.Equal(-20m, adjustment.Amount);
-        Assert.Equal(-2m, adjustment.CommissionAmount);
-        Assert.Equal(-18m, adjustment.NetAmount);
+        Assert.Equal(-20m, adjustmentSettlement.TotalAmount);
 
         SettlementResponse followingSettlement =
             await GenerateSettlementAsync(fixture, today.AddDays(2));
@@ -208,9 +211,7 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
         Settlement stored = await db.Settlements
             .Include(item => item.Lines)
             .SingleAsync(item => item.Id == draft.Id);
-        Assert.Equal(0m, stored.GrossAmount);
-        Assert.Equal(0m, stored.CommissionAmount);
-        Assert.Equal(0m, stored.NetAmount);
+        Assert.Equal(0m, stored.TotalAmount);
         Assert.Empty(stored.Lines);
     }
 
@@ -274,7 +275,6 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
             CategoryId = categoryId,
             Name = $"Phase 6 Provider {providerId:N}",
             OwnerUserId = providerOwnerId,
-            CommissionPercent = 25m,
             IsActive = true
         };
         var branch = new Branch
@@ -317,7 +317,6 @@ public sealed class SettlementAndReversalTests(ApiFactory factory)
             Provider = provider,
             CashierUserId = providerOwnerId,
             TotalAmount = 20m,
-            CommissionPercentSnapshot = 10m,
             IdempotencyKey = $"phase6-{redemptionId:N}",
             Status = RedemptionStatus.Completed,
             CreatedAt = DateTimeOffset.UtcNow,

@@ -35,6 +35,10 @@ Content-Type: application/json
 GET {{host}}/api/auth/me
 Authorization: Bearer {{login.response.body.$.accessToken}}
 
+### Current user's separate wallet balances
+GET {{host}}/api/wallet/summary
+Authorization: Bearer {{login.response.body.$.accessToken}}
+
 ### Refresh (rotates the refresh token; the old one becomes invalid)
 # @name refresh
 POST {{host}}/api/auth/refresh

@@ -25,10 +25,8 @@ public static class SettlementResponseMapper
             settlement.PeriodEnd,
             settlement.PeriodStartUtc,
             settlement.PeriodEndUtc,
-            settlement.GrossAmount,
-            settlement.CommissionAmount,
-            settlement.NetAmount,
-            settlement.HasNegativeNet,
+            settlement.TotalAmount,
+            settlement.HasNegativeTotal,
             settlement.Status,
             settlement.CreatedAt,
             settlement.ApprovedAt,
@@ -47,8 +45,5 @@ public static class SettlementResponseMapper
             line.Kind,
             line.RedemptionId,
             line.Amount,
-            line.CommissionPercentSnapshot,
-            line.CommissionAmount,
-            line.NetAmount,
             line.ReversalReason ?? line.Redemption?.ReversalReason);
 }

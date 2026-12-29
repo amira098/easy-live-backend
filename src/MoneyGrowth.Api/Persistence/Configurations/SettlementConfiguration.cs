@@ -14,9 +14,7 @@ public sealed class SettlementConfiguration : BaseEntityConfiguration<Settlement
         builder.Property(settlement => settlement.PeriodEnd).IsRequired();
         builder.Property(settlement => settlement.PeriodStartUtc).IsRequired();
         builder.Property(settlement => settlement.PeriodEndUtc).IsRequired();
-        builder.Property(settlement => settlement.GrossAmount).HasPrecision(18, 2);
-        builder.Property(settlement => settlement.CommissionAmount).HasPrecision(18, 2);
-        builder.Property(settlement => settlement.NetAmount).HasPrecision(18, 2);
+        builder.Property(settlement => settlement.TotalAmount).HasPrecision(18, 2);
         builder.Property(settlement => settlement.Status)
             .IsRequired()
             .HasConversion(new EnumToStringConverter<SettlementStatus>())

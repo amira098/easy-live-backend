@@ -30,6 +30,10 @@ These are read-only provider views.
 | `POST` | `/api/admin/redemptions/{id}/reverse` | Reverse a completed redemption |
 
 Settlement periods use inclusive Cairo calendar dates, resolved to a half-open
-UTC interval. Overlapping live settlements are rejected. CSV text cells are
-quoted and formula-leading values are apostrophe-prefixed; numeric cells use
-invariant formatting.
+UTC interval. Overlapping live settlements are rejected. The settlement's
+`totalAmount` and each line's `amount` are the amounts owed to the provider,
+calculated by `ISettlementValueCalculator`; reversal adjustments are negative.
+Settlement CSV columns are
+`Kind,ProviderName,RedemptionId,Amount,ReversalReason`. Text cells are quoted
+and formula-leading values are apostrophe-prefixed; numeric cells use invariant
+formatting.

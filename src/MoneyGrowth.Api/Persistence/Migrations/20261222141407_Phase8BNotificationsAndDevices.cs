@@ -11,6 +11,9 @@ public partial class Phase8BNotificationsAndDevices : Migration
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            string maxStringType = migrationBuilder.ActiveProvider == "Microsoft.EntityFrameworkCore.Sqlite"
+                ? "TEXT"
+                : "nvarchar(max)";
             migrationBuilder.CreateTable(
                 name: "CardExpiryNotifications",
                 columns: table => new
@@ -69,7 +72,7 @@ public partial class Phase8BNotificationsAndDevices : Migration
                     TitleAr = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
                     Body = table.Column<string>(type: "nvarchar(1000)", maxLength: 1000, nullable: false),
                     BodyAr = table.Column<string>(type: "nvarchar(1000)", maxLength: 1000, nullable: false),
-                    DataJson = table.Column<string>(type: "nvarchar(max)", nullable: false),
+                    DataJson = table.Column<string>(type: maxStringType, nullable: false),
                     IsRead = table.Column<bool>(type: "bit", nullable: false),
                     ReadAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: true),
                     CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false),

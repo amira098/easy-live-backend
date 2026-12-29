@@ -57,7 +57,7 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 |---|---|---|
 | `AppUser` | حقول Identity، `DisplayName`، `IsActive`، `MustChangePassword`، `CreatedAt` | مستخدمو `StaffMember` و`UserCard` و`RedemptionToken` و`Redemption` و`RefreshToken` و`Notification` و`DeviceToken`؛ مرجع المدقق في `AdminAuditLog` |
 | `Category` | `Name`، `NameAr`، `IconUrl`، `SortOrder`، `IsActive` | واحدة إلى عدة `Provider`؛ مرجع اختياري من `CardPlanGroup` و`CardPlanEntitlement` |
-| `Provider` | `CategoryId`، `Name`، `LogoUrl`، `OwnerUserId`، `CommissionPercent`، `IsActive` | `Category`، عدة `Branch` و`CatalogItem` و`Redemption` و`Settlement` |
+| `Provider` | `CategoryId`، `Name`، `LogoUrl`، `OwnerUserId`، `IsActive` | `Category`، عدة `Branch` و`CatalogItem` و`Redemption` و`Settlement` |
 | `Branch` | `ProviderId`، `Name`، `Address`، `Latitude`، `Longitude`، `IsActive` | `Provider`؛ عدة `StaffMember` و`Redemption` |
 | `StaffMember` | `UserId`، `BranchId`، `Role` (`Cashier`/`Manager`)، `IsActive` | `AppUser` و`Branch`؛ فريد `(UserId, BranchId)` |
 | `CatalogItem` | `ProviderId`، `Type` (`Goods`/`Service`)، الاسم والوصف والصورة، `Price`، `Unit`، `ServiceCode`، `IsActive` | `Provider`؛ يستخدمه `RedemptionLine` |
@@ -68,11 +68,11 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 | `UserCardBalance` | `UserCardId`، `Kind`، `CategoryId?`، `ServiceCode?`، `InitialAmount`، `RemainingAmount`، `RowVersion` | `UserCard`؛ عدة `LedgerEntry` و`RedemptionLineAllocation` |
 | `LedgerEntry` | `UserCardBalanceId`، `Type` (`Purchase`/`Redemption`/`Refund`/`Adjustment`)، `Amount`، `BalanceAfter`، نوع/معرف المرجع، `IdempotencyKey?`، `Note?`، `CreatedAt` | `UserCardBalance` |
 | `RedemptionToken` | `UserId`، `TokenHash`، `ExpiresAt`، `Status`، `UsedAt?`، `FailedAttempts`، `RowVersion` | `AppUser`؛ مؤشر فريد لرمز نشط واحد لكل مستخدم |
-| `Redemption` | المستخدم والفرع والمزود والكاشير، `TotalAmount`، `CommissionPercentSnapshot`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider`؛ عدة `RedemptionLine` و`SettlementLine` |
+| `Redemption` | المستخدم والفرع والمزود والكاشير، `TotalAmount`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider`؛ عدة `RedemptionLine` و`SettlementLine` |
 | `RedemptionLine` | `RedemptionId`، `CatalogItemId`، النوع والاسم والسعر كوحدات Snapshot، `Quantity`، `LineTotal` | `Redemption`؛ عدة تخصيصات |
 | `RedemptionLineAllocation` | `RedemptionLineId`، `UserCardBalanceId`، `AmountOrUnitsDeducted` | سطر الاسترداد والرصيد المستخدم |
-| `Settlement` | `ProviderId`، تواريخ الفترة المحلية وUTC، الإجمالي والعمولة والصافي، `Status`، حقول الموافقة والدفع، `IsDeleted`، `RowVersion` | `Provider`؛ عدة `SettlementLine`؛ حقلا `ApprovedBy` و`PaidBy` يشيران إلى `AppUser` |
-| `SettlementLine` | `SettlementId`، `Kind` (`Redemption`/`ReversalAdjustment`)، `RedemptionId`، المبلغ والعمولة والصافي ولقطة نسبة العمولة وسبب العكس | `Settlement` و`Redemption` |
+| `Settlement` | `ProviderId`، تواريخ الفترة المحلية وUTC، `TotalAmount`، `Status`، حقول الموافقة والدفع، `IsDeleted`، `RowVersion` | `Provider`؛ عدة `SettlementLine`؛ حقلا `ApprovedBy` و`PaidBy` يشيران إلى `AppUser` |
+| `SettlementLine` | `SettlementId`، `Kind` (`Redemption`/`ReversalAdjustment`)، `RedemptionId`، `Amount`، سبب العكس | `Settlement` و`Redemption` |
 | `AdminAuditLog` | `AdminUserId`، `Action`، `EntityType`، `EntityId`، `DetailsJson` | `AppUser` كمدير؛ لا توجد مسارات تعديل/حذف للسجل |
 | `DashboardSection` | `Key`، العنوانان، `IsEnabled`، `SortOrder`، `Kind`، `Target` | مستقل؛ `Key` فريد |
 | `RefreshToken` | `UserId`، SHA-256 `TokenHash`، `ExpiresAt`، `RevokedAt?`، `ReplacedByTokenHash?` | `AppUser` |
@@ -164,6 +164,7 @@ erDiagram
 | `GET` | `/api/card-plan-groups/{id}/plans` | `Authenticated` |
 | `POST` | `/api/cards/purchase` | `Authenticated` |
 | `GET` | `/api/cards/my` | `Authenticated` |
+| `GET` | `/api/wallet/summary` | `Authenticated` |
 | `GET` | `/api/wallet/transactions` | `Authenticated` |
 | `POST` | `/api/redemptions/qr` | `Authenticated` |
 | `GET` | `/api/redemptions/qr/{tokenId}/status` | `Authenticated` |
@@ -324,9 +325,8 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 ### التسويات والعكس
 
 - تُفسر `PeriodStart` و`PeriodEnd` كتاريخين شاملين حسب `Africa/Cairo`، ثم يحولان إلى فترة UTC نصف مفتوحة `[start, day after end)`.
-- تحفظ نسبة عمولة المزود في `Redemption.CommissionPercentSnapshot` لحظة الاسترداد. الحساب اللاحق لا يقرأ نسبة المزود الحالية.
-- يحسب مبلغ السطر عبر `ISettlementValueCalculator`: `UnitPriceSnapshot × Quantity`، بما في ذلك السطور ذات `ServiceUnits`. لا يجري تسعير وحدة الرصيد نفسها.
-- تقرب مبالغ الخط والعمولة والصافي إلى منزلتين باستخدام `MidpointRounding.AwayFromZero`. العمولة هي المبلغ × النسبة / 100؛ والصافي المبلغ ناقص العمولة.
+- يحدد `ISettlementValueCalculator` وحده المبلغ المستحق للمزود من لقطات سطور الاسترداد. يحسب `UnitPriceSnapshot × Quantity`، بما في ذلك السطور المدفوعة بوحدات خدمة؛ لا يجري تسعير وحدة الرصيد نفسها.
+- تحتوي التسوية على `TotalAmount`، ويحتوي كل سطر على `Amount` واحد. عكس الاسترداد المسدد أو المعتمد ينشئ تعديلاً سالباً.
 - حالات التسوية: `Draft → Approved → Paid`. حذف `Draft` soft-delete ويحذف خطوطه لإتاحتها للتوليد من جديد. لا يسمح بالحذف بعد الاعتماد.
 - لا يتداخل نطاق تسوية حية لمزود مع نطاق جديد. كل redemption لها SettlementLine واحد من نوع `Redemption`، وكل adjustment خط مستقل فريد.
 - عكس redemption مكتملة مسموح مرة واحدة. يستعيد التخصيصات إلى أرصدتها الأصلية إلا إذا كانت البطاقة `Cancelled`. إذا كانت التسوية المرتبطة `Draft` يحذف الخط منها ويعيد الحساب؛ إذا كانت `Approved` أو `Paid` يسجل عكس موجب/سالب لاحقاً كـ `ReversalAdjustment` مرة واحدة.
@@ -336,6 +336,7 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 
 - `CardExpiryJob` يعمل افتراضياً كل 60 دقيقة وبحد 100 بطاقة. ينقل البطاقات النشطة المنتهية إلى `Expired` ويضيف `CardExpired` notification في transaction واحدة. لا يغير الأرصدة ولا ledger.
 - قبول الاسترداد يتحقق من `ExpiresAt` مباشرة، حتى قبل تشغيل المهمة.
+- ملخص المحفظة يجمع `GoodsCredit` و`ServiceCredit` كلٌّ على حدة للبطاقات النشطة غير المنتهية. تعرض `ServiceUnits` مجمعة بحسب `ServiceCode` والفئة كوحدات منفصلة مع توزيعها حسب البطاقة.
 - مهمة إشعار قرب الانتهاء تبحث عن البطاقات النشطة ذات أرصدة موجبة؛ تسجل إشعار عتبة 7 أيام أو يوم واحد ضمن `ExpiryGraceHours` (12 ساعة افتراضياً). الإشعارات/التجاوزات تمنع التكرار بواسطة `(CardId, ThresholdDays)`.
 - `ReadNotificationCleanupService` يحذف المقروء بعد 90 يوماً افتراضياً.
 
@@ -449,7 +450,7 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 - **كلمات المرور المؤقتة:** التنفيذ موجود؛ إنشاء Provider ينشئ owner ويعيد كلمة مؤقتة، وإعادة ضبط كلمة مرور المستخدم من الإدارة تعيد كلمة مؤقتة وتضبط `MustChangePassword`. middleware يمنع المسارات الأخرى حتى التغيير. يلزم قرار آمن لتسليمها ودورة دعم/انتهاء صلاحيتها؛ وهي حالياً في response.
 - **إنشاء حساب الكاشير:** `POST /api/admin/staff` يسند مستخدماً موجوداً إلى فرع ويضيف دور Cashier؛ لا ينشئ حساب المستخدم نفسه أو بيانات اعتماده.
 - **قيمة وحدات الخدمة في settlement:** تحسب حالياً من سعر الكتالوج Snapshot × الكمية عن طريق `ISettlementValueCalculator`، وليس من قيمة مالية مستقلة لكل وحدة entitlement. يجب اعتماد سياسة المنتج/المحاسبة.
-- **تصدير Settlement CSV:** يطبق الحماية المشتركة ضد formula injection؛ يغطي اختبار التكامل اسم مزود يبدأ بـ `=`.
+- **تصدير Settlement CSV:** الأعمدة `Kind,ProviderName,RedemptionId,Amount,ReversalReason`؛ يطبق الحماية المشتركة ضد formula injection ويغطي اختبار التكامل اسم مزود يبدأ بـ `=`.
 - **النسخ والاستعادة:** المستودع يحتوي توصيات تشغيلية فقط؛ لا توجد سياسة backup مجدولة أو restore automation أو اختبار استعادة ضمن CI.
 - **الحمل والتشغيل:** لا توجد اختبارات load/stress عامة أو إعداد alerts/metrics dashboards منشور. اختبارات التوازي SQL Server ليست load testing.
 - **قانونياً:** لا توجد مراجعة قانونية أو إقرار متطلبات خصوصية/حفظ سجلات/تسويات ضمن المستودع.

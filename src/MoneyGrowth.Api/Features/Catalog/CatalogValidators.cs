@@ -22,7 +22,6 @@ public sealed class CreateProviderRequestValidator : AbstractValidator<CreatePro
         RuleFor(request => request.Name).NotEmpty().MaximumLength(150);
         RuleFor(request => request.LogoUrl).MaximumLength(2048).When(request => request.LogoUrl is not null);
         RuleFor(request => request.OwnerEmail).NotEmpty().MaximumLength(256).EmailAddress();
-        RuleFor(request => request.CommissionPercent).InclusiveBetween(0, 100);
     }
 }
 
@@ -33,7 +32,6 @@ public sealed class UpdateProviderRequestValidator : AbstractValidator<UpdatePro
         RuleFor(request => request.CategoryId).NotEmpty();
         RuleFor(request => request.Name).NotEmpty().MaximumLength(150);
         RuleFor(request => request.LogoUrl).MaximumLength(2048).When(request => request.LogoUrl is not null);
-        RuleFor(request => request.CommissionPercent).InclusiveBetween(0, 100);
     }
 }
 

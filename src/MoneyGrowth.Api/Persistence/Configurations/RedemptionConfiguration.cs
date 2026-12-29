@@ -11,7 +11,6 @@ public sealed class RedemptionConfiguration : BaseEntityConfiguration<Redemption
     {
         builder.ToTable("Redemptions");
         builder.Property(redemption => redemption.TotalAmount).HasPrecision(18, 2);
-        builder.Property(redemption => redemption.CommissionPercentSnapshot).HasPrecision(5, 2);
         builder.Property(redemption => redemption.Status)
             .IsRequired()
             .HasConversion(new EnumToStringConverter<RedemptionStatus>())

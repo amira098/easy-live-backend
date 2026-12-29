@@ -17,9 +17,6 @@ public sealed record SettlementLineResponse(
     SettlementLineKind Kind,
     Guid RedemptionId,
     decimal Amount,
-    decimal CommissionPercentSnapshot,
-    decimal CommissionAmount,
-    decimal NetAmount,
     string? ReversalReason);
 
 /// <summary>Settlement details including normal redemption lines and reversal adjustments separately.</summary>
@@ -31,10 +28,8 @@ public sealed record SettlementResponse(
     DateOnly PeriodEnd,
     DateTimeOffset PeriodStartUtc,
     DateTimeOffset PeriodEndUtc,
-    decimal GrossAmount,
-    decimal CommissionAmount,
-    decimal NetAmount,
-    bool HasNegativeNet,
+    decimal TotalAmount,
+    bool HasNegativeTotal,
     SettlementStatus Status,
     DateTimeOffset CreatedAt,
     DateTimeOffset? ApprovedAt,
@@ -64,7 +59,6 @@ public sealed record ProviderTransactionResponse(
     Guid CashierUserId,
     string CustomerDisplayName,
     decimal TotalAmount,
-    decimal CommissionPercentSnapshot,
     RedemptionStatus Status,
     IReadOnlyList<ProviderTransactionLineResponse> Lines);
 

@@ -24,17 +24,26 @@ public partial class Phase7AdminDashboardUsersReports : Migration
             nullable: false,
             defaultValue: true);
 
-        migrationBuilder.Sql(
-            "UPDATE [AspNetUsers] SET [CreatedAt] = TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') WHERE [CreatedAt] IS NULL;");
+        bool isSqlite = migrationBuilder.ActiveProvider == "Microsoft.EntityFrameworkCore.Sqlite";
+        if (isSqlite)
+        {
+            migrationBuilder.Sql(
+                """UPDATE "AspNetUsers" SET "CreatedAt" = STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW') WHERE "CreatedAt" IS NULL;""");
+        }
+        else
+        {
+            migrationBuilder.Sql(
+                "UPDATE [AspNetUsers] SET [CreatedAt] = TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') WHERE [CreatedAt] IS NULL;");
 
-        migrationBuilder.AlterColumn<DateTimeOffset>(
-            name: "CreatedAt",
-            table: "AspNetUsers",
-            type: "datetimeoffset",
-            nullable: false,
-            oldClrType: typeof(DateTimeOffset),
-            oldType: "datetimeoffset",
-            oldNullable: true);
+            migrationBuilder.AlterColumn<DateTimeOffset>(
+                name: "CreatedAt",
+                table: "AspNetUsers",
+                type: "datetimeoffset",
+                nullable: false,
+                oldClrType: typeof(DateTimeOffset),
+                oldType: "datetimeoffset",
+                oldNullable: true);
+        }
 
         migrationBuilder.CreateTable(
             name: "DashboardSections",
@@ -67,7 +76,29 @@ public partial class Phase7AdminDashboardUsersReports : Migration
             column: "Key",
             unique: true);
 
-        migrationBuilder.Sql(
+        if (isSqlite)
+        {
+            migrationBuilder.Sql(
+                """
+                INSERT OR IGNORE INTO "DashboardSections" ("Id", "Key", "Title", "TitleAr", "IsEnabled", "SortOrder", "Kind", "Target", "CreatedAt")
+                VALUES
+                    ('00000000-0000-7000-8000-000000000001', 'overview', 'Overview', 'نظرة عامة', 1, 10, 'Summary', 'overview', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000002', 'pending-cards', 'Pending card activations', 'بطاقات بانتظار التفعيل', 1, 20, 'Link', '/admin/cards?status=PendingPayment', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000003', 'sales', 'Sales', 'المبيعات', 1, 30, 'Report', 'sales', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000004', 'redemptions', 'Redemptions', 'الاستردادات', 1, 40, 'Report', 'redemptions', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000005', 'balances', 'Outstanding balances', 'الأرصدة المتبقية', 1, 50, 'Report', 'balances', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000006', 'expiring-cards', 'Expiring cards', 'بطاقات قرب الانتهاء', 1, 60, 'Report', 'expiring-cards', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000007', 'settlements', 'Settlements', 'التسويات', 1, 70, 'Report', 'settlements-summary', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000008', 'categories', 'Manage categories', 'إدارة الفئات', 1, 80, 'Link', '/admin/categories', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000009', 'providers', 'Manage providers', 'إدارة المزودين والفروع والموظفين', 1, 90, 'Link', '/admin/providers', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000010', 'card-plans', 'Manage card plans', 'إدارة مجموعات وخطط البطاقات', 1, 100, 'Link', '/admin/card-plan-groups', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000011', 'users', 'Users', 'المستخدمون', 1, 110, 'Link', '/admin/users', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW')),
+                    ('00000000-0000-7000-8000-000000000012', 'audit-log', 'Audit log', 'سجل التدقيق', 1, 120, 'Link', '/admin/audit-logs', STRFTIME('%Y-%m-%d %H:%M:%f+00:00', 'NOW'));
+                """);
+        }
+        else
+        {
+            migrationBuilder.Sql(
             """
                 IF NOT EXISTS (SELECT 1 FROM [DashboardSections] WHERE [Key] = N'overview')
                     INSERT INTO [DashboardSections] ([Id], [Key], [Title], [TitleAr], [IsEnabled], [SortOrder], [Kind], [Target], [CreatedAt])
@@ -106,6 +137,7 @@ public partial class Phase7AdminDashboardUsersReports : Migration
                     INSERT INTO [DashboardSections] ([Id], [Key], [Title], [TitleAr], [IsEnabled], [SortOrder], [Kind], [Target], [CreatedAt])
                     VALUES ('00000000-0000-7000-8000-000000000012', N'audit-log', N'Audit log', N'سجل التدقيق', 1, 120, N'Link', N'/admin/audit-logs', TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'));
                 """);
+        }
     }
 
     /// <inheritdoc />

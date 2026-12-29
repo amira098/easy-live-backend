@@ -11,6 +11,10 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            string maxStringType = migrationBuilder.ActiveProvider == "Microsoft.EntityFrameworkCore.Sqlite"
+                ? "TEXT"
+                : "nvarchar(max)";
+
             migrationBuilder.CreateTable(
                 name: "AspNetRoles",
                 columns: table => new
@@ -18,7 +22,7 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     Name = table.Column<string>(type: "nvarchar(256)", maxLength: 256, nullable: true),
                     NormalizedName = table.Column<string>(type: "nvarchar(256)", maxLength: 256, nullable: true),
-                    ConcurrencyStamp = table.Column<string>(type: "nvarchar(max)", nullable: true)
+                    ConcurrencyStamp = table.Column<string>(type: maxStringType, nullable: true)
                 },
                 constraints: table =>
                 {
@@ -36,10 +40,10 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     Email = table.Column<string>(type: "nvarchar(256)", maxLength: 256, nullable: true),
                     NormalizedEmail = table.Column<string>(type: "nvarchar(256)", maxLength: 256, nullable: true),
                     EmailConfirmed = table.Column<bool>(type: "bit", nullable: false),
-                    PasswordHash = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    SecurityStamp = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    ConcurrencyStamp = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    PhoneNumber = table.Column<string>(type: "nvarchar(max)", nullable: true),
+                    PasswordHash = table.Column<string>(type: maxStringType, nullable: true),
+                    SecurityStamp = table.Column<string>(type: maxStringType, nullable: true),
+                    ConcurrencyStamp = table.Column<string>(type: maxStringType, nullable: true),
+                    PhoneNumber = table.Column<string>(type: maxStringType, nullable: true),
                     PhoneNumberConfirmed = table.Column<bool>(type: "bit", nullable: false),
                     TwoFactorEnabled = table.Column<bool>(type: "bit", nullable: false),
                     LockoutEnd = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: true),
@@ -76,8 +80,8 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     Id = table.Column<int>(type: "int", nullable: false)
                         .Annotation("SqlServer:Identity", "1, 1"),
                     RoleId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    ClaimType = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    ClaimValue = table.Column<string>(type: "nvarchar(max)", nullable: true)
+                    ClaimType = table.Column<string>(type: maxStringType, nullable: true),
+                    ClaimValue = table.Column<string>(type: maxStringType, nullable: true)
                 },
                 constraints: table =>
                 {
@@ -97,8 +101,8 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     Id = table.Column<int>(type: "int", nullable: false)
                         .Annotation("SqlServer:Identity", "1, 1"),
                     UserId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    ClaimType = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    ClaimValue = table.Column<string>(type: "nvarchar(max)", nullable: true)
+                    ClaimType = table.Column<string>(type: maxStringType, nullable: true),
+                    ClaimValue = table.Column<string>(type: maxStringType, nullable: true)
                 },
                 constraints: table =>
                 {
@@ -117,7 +121,7 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                 {
                     LoginProvider = table.Column<string>(type: "nvarchar(450)", nullable: false),
                     ProviderKey = table.Column<string>(type: "nvarchar(450)", nullable: false),
-                    ProviderDisplayName = table.Column<string>(type: "nvarchar(max)", nullable: true),
+                    ProviderDisplayName = table.Column<string>(type: maxStringType, nullable: true),
                     UserId = table.Column<Guid>(type: "uniqueidentifier", nullable: false)
                 },
                 constraints: table =>
@@ -162,7 +166,7 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     UserId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     LoginProvider = table.Column<string>(type: "nvarchar(450)", nullable: false),
                     Name = table.Column<string>(type: "nvarchar(450)", nullable: false),
-                    Value = table.Column<string>(type: "nvarchar(max)", nullable: true)
+                    Value = table.Column<string>(type: maxStringType, nullable: true)
                 },
                 constraints: table =>
                 {
@@ -208,7 +212,6 @@ public partial class Phase1CatalogProvidersBranchesStaff : Migration
                     Name = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: false),
                     LogoUrl = table.Column<string>(type: "nvarchar(2048)", maxLength: 2048, nullable: true),
                     OwnerUserId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    CommissionPercent = table.Column<decimal>(type: "decimal(5,2)", precision: 5, scale: 2, nullable: false),
                     IsActive = table.Column<bool>(type: "bit", nullable: false),
                     CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false),
                     UpdatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: true)

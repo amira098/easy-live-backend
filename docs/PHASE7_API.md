@@ -119,7 +119,7 @@ JSON response shape:
 - `GET /api/admin/reports/redemptions`: grouped by Cairo day, provider, branch, category, cashier, and status. Reversed rows are excluded unless `includeReversed=true`; a `status` filter may narrow the selected states.
 - `GET /api/admin/reports/balances`: current positive balances by user and card. Supports `kind`, `categoryId`, and non-negative `minAmount`. Optional dates filter cards by `ActivatedAt`; without dates, this is a current snapshot and has no default range. `includeExpired=true` also includes expired cards, but cancelled and pending cards remain excluded.
 - `GET /api/admin/reports/expiring-cards`: active, non-expired cards and their remaining balances. Without `from`/`to`, `days` defaults to 30 and must be 1–365; expiry is in `[asOf, asOf + days)`. With dates, the dates select the Cairo expiry period. Empty cards are omitted unless `includeEmpty=true`.
-- `GET /api/admin/reports/settlements-summary`: grouped by provider and settlement status, for settlements whose period overlaps the selected range. Supports `providerId` and settlement `status`. `unpaidAmountOwed` is the net amount of `Draft` and `Approved` settlements; `Paid` contributes zero.
+- `GET /api/admin/reports/settlements-summary`: grouped by provider and settlement status, for settlements whose period overlaps the selected range. Supports `providerId` and settlement `status`. `totalAmount` sums the provider-owed amount; `unpaidAmountOwed` includes `Draft` and `Approved` settlements, while `Paid` contributes zero.
 
 For JSON, `totals` describe the complete filtered result, not only the current page.
 CSV returns the complete matching report, not a page. CSV is streamed, encoded as UTF-8

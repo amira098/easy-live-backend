@@ -16,7 +16,6 @@ public sealed class Redemption : BaseEntity
     public Provider Provider { get; set; } = null!;
     public Guid CashierUserId { get; set; }
     public decimal TotalAmount { get; set; }
-    public decimal CommissionPercentSnapshot { get; set; }
     public RedemptionStatus Status { get; set; } = RedemptionStatus.Completed;
     public string IdempotencyKey { get; set; } = string.Empty;
     public DateTimeOffset? ReversedAt { get; set; }

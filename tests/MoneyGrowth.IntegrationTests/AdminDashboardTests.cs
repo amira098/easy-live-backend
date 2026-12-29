@@ -47,7 +47,6 @@ public sealed class AdminDashboardTests
                 CategoryId = category.Id,
                 Name = $"Provider {Guid.NewGuid():N}",
                 OwnerUserId = adminId,
-                CommissionPercent = 10m,
                 IsActive = true
             };
             var branch = new Branch
@@ -93,7 +92,6 @@ public sealed class AdminDashboardTests
                 CategoryId = secondCategory.Id,
                 Name = $"Provider second {Guid.NewGuid():N}",
                 OwnerUserId = adminId,
-                CommissionPercent = 10m,
                 IsActive = true
             };
             var secondBranch = new Branch
@@ -166,7 +164,6 @@ public sealed class AdminDashboardTests
                 ProviderId = provider.Id,
                 CashierUserId = adminId,
                 TotalAmount = 25m,
-                CommissionPercentSnapshot = 10m,
                 Status = RedemptionStatus.Completed,
                 IdempotencyKey = $"completed-{Guid.NewGuid():N}",
                 Lines =
@@ -199,7 +196,6 @@ public sealed class AdminDashboardTests
                     ProviderId = secondProvider.Id,
                     CashierUserId = adminId,
                     TotalAmount = 10m,
-                    CommissionPercentSnapshot = 10m,
                     Status = RedemptionStatus.Completed,
                     IdempotencyKey = $"second-completed-{Guid.NewGuid():N}"
                 },
@@ -210,7 +206,6 @@ public sealed class AdminDashboardTests
                     ProviderId = provider.Id,
                     CashierUserId = adminId,
                     TotalAmount = 90m,
-                    CommissionPercentSnapshot = 10m,
                     Status = RedemptionStatus.Reversed,
                     IdempotencyKey = $"reversed-{Guid.NewGuid():N}"
                 });

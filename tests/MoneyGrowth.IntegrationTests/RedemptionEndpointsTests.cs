@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Domain;
+using MoneyGrowth.Api.Features.Cards;
 using MoneyGrowth.Api.Features.Redemptions;
 using MoneyGrowth.Api.Persistence;
 
@@ -137,6 +138,72 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
             .SingleAsync(item => item.Id == fixture.BalanceId);
         Assert.Equal(90m, redemptionEntry.BalanceAfter);
         Assert.Equal(balance.RemainingAmount, redemptionEntry.BalanceAfter);
+    }
+
+    [Fact]
+    public async Task GoodsRedemptionChangesOnlyGoodsBalanceInWalletSummary()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(
+            includeOtherBalanceKinds: true);
+        WalletSummaryResponse before = await GetWalletSummaryAsync(fixture.UserClient);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "wallet-goods-redemption"));
+        RedemptionResponse redemption =
+            (await response.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))!;
+        WalletSummaryResponse after = await GetWalletSummaryAsync(fixture.UserClient);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(100m, before.GoodsBalance);
+        Assert.Equal(50m, before.ServiceBalance);
+        Assert.Equal(2m, Assert.Single(before.ServiceUnits).Units);
+        Assert.Equal(90m, after.GoodsBalance);
+        Assert.Equal(50m, after.ServiceBalance);
+        Assert.Equal(2m, Assert.Single(after.ServiceUnits).Units);
+        RedemptionAllocationResponse goodsAllocation =
+            Assert.Single(Assert.Single(redemption.Lines).Allocations);
+        Assert.Equal(CardPlanEntitlementKind.GoodsCredit, goodsAllocation.Kind);
+        Assert.Equal(10m, goodsAllocation.AmountOrUnitsDeducted);
+    }
+
+    [Fact]
+    public async Task ServiceRedemptionChangesOnlyServiceBalancesAndKeepsUnitsSeparate()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(
+            itemType: CatalogItemType.Service,
+            itemServiceCode: "WASH",
+            includeOtherBalanceKinds: true);
+        WalletSummaryResponse before = await GetWalletSummaryAsync(fixture.UserClient);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "wallet-service-redemption", 2));
+        RedemptionResponse redemption =
+            (await response.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))!;
+        WalletSummaryResponse after = await GetWalletSummaryAsync(fixture.UserClient);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(50m, before.GoodsBalance);
+        Assert.Equal(100m, before.ServiceBalance);
+        Assert.Equal(1m, Assert.Single(before.ServiceUnits).Units);
+        Assert.Equal(50m, after.GoodsBalance);
+        Assert.Equal(90m, after.ServiceBalance);
+        Assert.Equal(0m, Assert.Single(after.ServiceUnits).Units);
+        Assert.Collection(
+            Assert.Single(redemption.Lines).Allocations.OrderBy(item => item.Kind),
+            allocation =>
+            {
+                Assert.Equal(CardPlanEntitlementKind.ServiceCredit, allocation.Kind);
+                Assert.Equal(10m, allocation.AmountOrUnitsDeducted);
+            },
+            allocation =>
+            {
+                Assert.Equal(CardPlanEntitlementKind.ServiceUnits, allocation.Kind);
+                Assert.Equal(1m, allocation.AmountOrUnitsDeducted);
+            });
     }
 
     [Fact]
@@ -328,7 +395,10 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         decimal balanceAmount = 100m,
         decimal itemPrice = 10m,
         bool balanceCategoryIsWrong = false,
-        DateTimeOffset? expiresAt = null)
+        DateTimeOffset? expiresAt = null,
+        CatalogItemType itemType = CatalogItemType.Goods,
+        string? itemServiceCode = null,
+        bool includeOtherBalanceKinds = false)
     {
         HttpClient userClient = await CreateUserClientAsync(Roles.User);
         HttpClient cashierClient = await CreateUserClientAsync(Roles.Cashier);
@@ -355,7 +425,6 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
             CategoryId = categoryId,
             Name = $"Redemption provider {providerId:N}",
             OwnerUserId = customerId,
-            CommissionPercent = 10m,
             IsActive = true
         });
         db.Branches.Add(new Branch
@@ -379,9 +448,10 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         {
             Id = itemId,
             ProviderId = providerId,
-            Type = CatalogItemType.Goods,
+            Type = itemType,
             Name = "Test good",
             Price = itemPrice,
+            ServiceCode = itemServiceCode,
             IsActive = true
         });
         var card = new UserCard
@@ -399,15 +469,62 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
             GroupType = CardPlanGroupType.Group
         };
         db.UserCards.Add(card);
-        db.UserCardBalances.Add(new UserCardBalance
+        CardPlanEntitlementKind primaryKind = itemType == CatalogItemType.Goods
+            ? CardPlanEntitlementKind.GoodsCredit
+            : CardPlanEntitlementKind.ServiceCredit;
+        var primaryBalance = new UserCardBalance
         {
             Id = balanceId,
             UserCard = card,
-            Kind = CardPlanEntitlementKind.GoodsCredit,
+            Kind = primaryKind,
             CategoryId = balanceCategoryIsWrong ? Guid.CreateVersion7() : categoryId,
             InitialAmount = balanceAmount,
             RemainingAmount = balanceAmount
-        });
+        };
+        db.UserCardBalances.Add(primaryBalance);
+        if (includeOtherBalanceKinds)
+        {
+            if (itemType == CatalogItemType.Goods)
+            {
+                db.UserCardBalances.AddRange(
+                    new UserCardBalance
+                    {
+                        UserCard = card,
+                        Kind = CardPlanEntitlementKind.ServiceCredit,
+                        InitialAmount = 50m,
+                        RemainingAmount = 50m
+                    },
+                    new UserCardBalance
+                    {
+                        UserCard = card,
+                        Kind = CardPlanEntitlementKind.ServiceUnits,
+                        CategoryId = categoryId,
+                        ServiceCode = "WASH",
+                        InitialAmount = 2m,
+                        RemainingAmount = 2m
+                    });
+            }
+            else
+            {
+                db.UserCardBalances.AddRange(
+                    new UserCardBalance
+                    {
+                        UserCard = card,
+                        Kind = CardPlanEntitlementKind.GoodsCredit,
+                        InitialAmount = 50m,
+                        RemainingAmount = 50m
+                    },
+                    new UserCardBalance
+                    {
+                        UserCard = card,
+                        Kind = CardPlanEntitlementKind.ServiceUnits,
+                        CategoryId = categoryId,
+                        ServiceCode = itemServiceCode,
+                        InitialAmount = 1m,
+                        RemainingAmount = 1m
+                    });
+            }
+        }
         await db.SaveChangesAsync();
 
         return new RedemptionFixture(
@@ -444,7 +561,6 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
             CategoryId = categoryId,
             Name = $"Other provider {providerId:N}",
             OwnerUserId = cashierId,
-            CommissionPercent = 5m,
             IsActive = true
         });
         db.Branches.Add(new Branch
@@ -517,6 +633,14 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
             .SingleAsync();
     }
 
+    private static async Task<WalletSummaryResponse> GetWalletSummaryAsync(HttpClient userClient)
+    {
+        HttpResponseMessage response = await userClient.GetAsync("/api/wallet/summary");
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        return (await response.Content.ReadFromJsonAsync<WalletSummaryResponse>(JsonOptions))!;
+    }
+
     private async Task<int> GetFailedAttemptsAsync(Guid tokenId)
     {
         using IServiceScope scope = factory.Services.CreateScope();
@@ -537,8 +661,9 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
     private static ConfirmRedemptionRequest ConfirmRequest(
         string token,
         Guid itemId,
-        string idempotencyKey)
-        => new(token, [new RedemptionItemRequest(itemId, 1)], idempotencyKey);
+        string idempotencyKey,
+        int quantity = 1)
+        => new(token, [new RedemptionItemRequest(itemId, quantity)], idempotencyKey);
 
     private static Guid GetUserId(HttpClient client)
         => Guid.Parse(

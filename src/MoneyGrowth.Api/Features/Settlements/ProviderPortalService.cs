@@ -178,7 +178,6 @@ public sealed class ProviderPortalService(
             redemption.CashierUserId,
             redemption.User.DisplayName ?? "Customer",
             redemption.TotalAmount,
-            redemption.CommissionPercentSnapshot,
             redemption.Status,
             redemption.Lines
                 .OrderBy(line => line.CreatedAt)

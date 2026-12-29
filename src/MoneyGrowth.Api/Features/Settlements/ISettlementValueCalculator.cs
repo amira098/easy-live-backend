@@ -17,19 +17,4 @@ public static class SettlementMath
 {
     public static decimal RoundMoney(decimal amount)
         => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
-
-    public static SettlementLineAmounts CalculateLine(decimal amount, decimal commissionPercent)
-    {
-        decimal roundedAmount = RoundMoney(amount);
-        decimal commission = RoundMoney(roundedAmount * commissionPercent / 100m);
-        return new SettlementLineAmounts(
-            roundedAmount,
-            commission,
-            RoundMoney(roundedAmount - commission));
-    }
 }
-
-public readonly record struct SettlementLineAmounts(
-    decimal Amount,
-    decimal CommissionAmount,
-    decimal NetAmount);

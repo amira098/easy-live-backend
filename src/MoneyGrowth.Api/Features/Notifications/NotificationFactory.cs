@@ -89,7 +89,7 @@ internal static class NotificationFactory
     public static Notification SettlementPaid(
         Guid providerOwnerId,
         Guid settlementId,
-        decimal netAmount,
+        decimal amount,
         string providerName,
         DateTimeOffset now)
         => Create(
@@ -97,9 +97,9 @@ internal static class NotificationFactory
             NotificationType.SettlementPaid,
             "Settlement paid",
             "تم دفع التسوية",
-            $"The settlement for {providerName} has been paid. Net amount: {netAmount:0.00}.",
-            $"تم دفع تسوية {providerName}. صافي المبلغ: {netAmount:0.00}.",
-            new { settlementId, netAmount, providerName },
+            $"The settlement for {providerName} has been paid. Amount: {amount:0.00}.",
+            $"تم دفع تسوية {providerName}. المبلغ: {amount:0.00}.",
+            new { settlementId, amount, providerName },
             now);
 
     private static Notification Create(

@@ -10,7 +10,14 @@ authenticated account; administrative card and balance routes require
 |---|---|---|
 | `POST` | `/api/cards/purchase` | Start purchase of an active plan |
 | `GET` | `/api/cards/my` | List the current user's cards and balances |
+| `GET` | `/api/wallet/summary` | Get separate goods and service balances with per-card breakdowns |
 | `GET` | `/api/wallet/transactions?cardId=&from=&to=&page=&pageSize=` | List the current user's ledger entries |
+
+The wallet summary includes `goodsBalance` (active, unexpired `GoodsCredit`),
+`serviceBalance` (active, unexpired `ServiceCredit`), and a `serviceUnits` list
+grouped by service code and category. Service units remain quantities and are
+never added to monetary balances. Each total includes its next expiry and
+per-card breakdown; service-unit groups include their own breakdowns.
 
 Purchase creates a `PendingPayment` card and snapshots the plan and its
 entitlements. The configured payment provider is currently manual; accepted

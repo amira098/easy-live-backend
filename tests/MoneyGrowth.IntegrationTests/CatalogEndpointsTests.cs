@@ -53,7 +53,6 @@ public sealed class CatalogEndpointsTests(ApiFactory factory)
                 "Test Provider",
                 null,
                 $"provider-{Guid.NewGuid():N}@example.com",
-                12.5m,
                 true));
         Assert.Equal(HttpStatusCode.Created, providerResponse.StatusCode);
         ProviderResponse provider =

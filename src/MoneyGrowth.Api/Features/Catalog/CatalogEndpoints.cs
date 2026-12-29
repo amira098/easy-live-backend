@@ -59,7 +59,6 @@ public sealed class CatalogEndpoints : IEndpoint
                     provider.Id,
                     provider.Name,
                     provider.LogoUrl,
-                    provider.CommissionPercent,
                     provider.Branches
                         .Where(branch => branch.IsActive)
                         .OrderBy(branch => branch.Name)

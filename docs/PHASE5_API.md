@@ -27,6 +27,10 @@ an idempotency key and atomically records balance deductions, ledger entries,
 and notification data. Replays for the same branch and key return the original
 result.
 
+Goods items deduct only `GoodsCredit`. Service items deduct matching
+`ServiceUnits` first and then `ServiceCredit`; neither item type can consume the
+other type's credit.
+
 ### Locked QR response
 
 Repeated failed confirmations can lock the QR token. Confirmation then returns

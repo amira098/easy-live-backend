@@ -167,11 +167,7 @@ public sealed class RedemptionReversalService(
 
     private static void RecalculateTotals(Settlement settlement)
     {
-        settlement.GrossAmount = SettlementMath.RoundMoney(
+        settlement.TotalAmount = SettlementMath.RoundMoney(
             settlement.Lines.Sum(line => line.Amount));
-        settlement.CommissionAmount = SettlementMath.RoundMoney(
-            settlement.Lines.Sum(line => line.CommissionAmount));
-        settlement.NetAmount = SettlementMath.RoundMoney(
-            settlement.Lines.Sum(line => line.NetAmount));
     }
 }
