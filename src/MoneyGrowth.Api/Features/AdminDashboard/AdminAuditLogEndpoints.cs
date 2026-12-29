@@ -35,6 +35,7 @@ public sealed class AdminAuditLogEndpoints : IEndpoint
             .WithTags("Admin Audit")
             .WithName("GetAdminAuditLogs")
             .WithSummary("Search the immutable admin audit log")
+            .WithDescription("Filters audit entries by administrator, action, entity, date range, and pagination.")
             .Produces<Common.Pagination.PagedResult<AdminAuditLogResponse>>();
     }
 }

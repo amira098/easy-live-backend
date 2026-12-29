@@ -48,7 +48,11 @@ public sealed class AdminCatalogItemEndpoints : IEndpoint
                 .ToListAsync(ct);
 
             return Results.Ok(result);
-        });
+        })
+            .WithName("SearchAdminCatalogItems")
+            .WithSummary("Search catalog items")
+            .WithDescription("Filters all catalog items by provider, item type, and text search.")
+            .Produces<IReadOnlyList<CatalogItemResponse>>();
 
         items.MapDelete("/{id:guid}", async (
             Guid id,
@@ -66,7 +70,12 @@ public sealed class AdminCatalogItemEndpoints : IEndpoint
             item.IsActive = false;
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminCatalogItem")
+            .WithSummary("Deactivate a catalog item")
+            .WithDescription("Performs a soft deactivation by setting IsActive to false.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static CatalogItemResponse ToResponse(CatalogItem item)

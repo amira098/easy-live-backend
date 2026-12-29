@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Domain;
@@ -17,22 +16,17 @@ public sealed class DeviceTokenService(
     public async Task RegisterAsync(Guid userId, RegisterDeviceRequest request, CancellationToken ct)
     {
         string tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Token)));
-        bool transferred = false;
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
             {
-                transferred = await strategy.ExecuteAsync(async () =>
+                bool transferred = await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
-                    db.ChangeTracker.Clear();
-                    await using IDbContextTransaction transaction =
-                        await db.Database.BeginTransactionAsync(ct);
-
                     DateTimeOffset now = timeProvider.GetUtcNow();
                     DeviceToken? device = await db.DeviceTokens
                         .FirstOrDefaultAsync(item => item.TokenHash == tokenHash, ct);
+                    bool tokenTransferred = false;
 
                     if (device is null)
                     {
@@ -49,7 +43,7 @@ public sealed class DeviceTokenService(
                     }
                     else
                     {
-                        transferred = device.UserId != userId;
+                        tokenTransferred = device.UserId != userId;
                         device.UserId = userId;
                         device.Token = request.Token;
                         device.TokenHash = tokenHash;
@@ -59,9 +53,8 @@ public sealed class DeviceTokenService(
                     }
 
                     await db.SaveChangesAsync(ct);
-                    await transaction.CommitAsync(ct);
-                    return transferred;
-                });
+                    return tokenTransferred;
+                }, ct);
 
                 if (transferred)
                 {

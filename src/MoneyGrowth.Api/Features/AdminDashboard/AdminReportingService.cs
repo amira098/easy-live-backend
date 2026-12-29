@@ -563,34 +563,35 @@ public sealed class AdminReportingService(
                 $"The filtered report contains more than {settings.Value.CsvMaxRows} rows. Narrow the date range or filters.");
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-            adminUserId,
-            "ReportExported",
-            reportName,
-            Guid.Empty,
-            new
-            {
-                ReportName = reportName,
-                filters.From,
-                filters.To,
-                filters.ProviderId,
-                filters.BranchId,
-                filters.CategoryId,
-                filters.CashierUserId,
-                filters.UserId,
-                filters.Kind,
-                filters.Status,
-                filters.RedemptionStatus,
-                filters.MinAmount,
-                filters.IncludeReversed,
-                filters.IncludeExpired,
-                filters.IncludeEmpty,
-                filters.Days,
-                RowCount = summary.TotalCount
-            }));
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
+        {
+            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                adminUserId,
+                "ReportExported",
+                reportName,
+                Guid.Empty,
+                new
+                {
+                    ReportName = reportName,
+                    filters.From,
+                    filters.To,
+                    filters.ProviderId,
+                    filters.BranchId,
+                    filters.CategoryId,
+                    filters.CashierUserId,
+                    filters.UserId,
+                    filters.Kind,
+                    filters.Status,
+                    filters.RedemptionStatus,
+                    filters.MinAmount,
+                    filters.IncludeReversed,
+                    filters.IncludeExpired,
+                    filters.IncludeEmpty,
+                    filters.Days,
+                    RowCount = summary.TotalCount
+                }));
+            await db.SaveChangesAsync(ct);
+        }, ct);
 
         return new CsvExportPlan(
             header,

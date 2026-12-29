@@ -1,7 +1,6 @@
 using System.Data;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Observability;
@@ -141,106 +140,102 @@ public sealed class ExpiringCardNotificationJob(
         DateTimeOffset now,
         CancellationToken ct)
     {
-        db.ChangeTracker.Clear();
-        await using IDbContextTransaction transaction =
-            await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-
-        UserCard? card = await db.UserCards
-            .Include(item => item.Balances)
-            .FirstOrDefaultAsync(item => item.Id == cardId, ct);
-        if (card is null ||
-            card.Status != UserCardStatus.Active ||
-            card.ExpiresAt is not { } expiresAt ||
-            expiresAt <= now ||
-            card.Balances.All(balance => balance.RemainingAmount <= 0))
-        {
-            await transaction.CommitAsync(ct);
-            return null;
-        }
-
-        List<CardExpiryNotification> existing = await db.CardExpiryNotifications
-            .Where(record => record.CardId == cardId)
-            .ToListAsync(ct);
-        HashSet<int> recordedThresholds = existing
-            .Select(record => record.ThresholdDays)
-            .ToHashSet();
-        int[] dueThresholds = [7, 1];
-        var records = new List<CardExpiryNotification>();
-        var eligibleThresholds = new List<int>();
-        TimeSpan grace = TimeSpan.FromHours(settings.Value.ExpiryGraceHours);
-
-        foreach (int thresholdDays in dueThresholds)
-        {
-            if (recordedThresholds.Contains(thresholdDays))
-            {
-                continue;
-            }
-
-            DateTimeOffset thresholdAt = expiresAt.AddDays(-thresholdDays);
-            if (now < thresholdAt)
-            {
-                continue;
-            }
-
-            bool activatedAfterSevenDayThreshold =
-                thresholdDays == 7 &&
-                card.ActivatedAt is { } activatedAt &&
-                activatedAt > thresholdAt;
-            bool withinGrace = now - thresholdAt <= grace;
-            if (withinGrace && !activatedAfterSevenDayThreshold)
-            {
-                eligibleThresholds.Add(thresholdDays);
-            }
-            else
-            {
-                records.Add(CreateExpiryRecord(cardId, thresholdDays, ExpiryNotificationStatus.Skipped, now));
-            }
-        }
-
-        Guid? notificationId = null;
-        if (eligibleThresholds.Count > 0)
-        {
-            int selectedThreshold = eligibleThresholds.Min();
-            foreach (int thresholdDays in eligibleThresholds)
-            {
-                if (thresholdDays != selectedThreshold)
-                {
-                    records.Add(CreateExpiryRecord(cardId, thresholdDays, ExpiryNotificationStatus.Skipped, now));
-                }
-            }
-
-            DateOnly cairoExpiryDate = CairoPeriodResolver.CairoDate(expiresAt);
-            Notification notification = NotificationFactory.CardExpiring(
-                card,
-                selectedThreshold,
-                cairoExpiryDate,
-                now);
-            db.Notifications.Add(notification);
-            records.Add(CreateExpiryRecord(cardId, selectedThreshold, ExpiryNotificationStatus.Sent, now));
-            notificationId = notification.Id;
-        }
-
-        if (records.Count == 0)
-        {
-            await transaction.CommitAsync(ct);
-            return null;
-        }
-
-        db.CardExpiryNotifications.AddRange(records);
         try
         {
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return notificationId;
+            return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
+            {
+                UserCard? card = await db.UserCards
+                    .Include(item => item.Balances)
+                    .FirstOrDefaultAsync(item => item.Id == cardId, ct);
+                if (card is null ||
+                    card.Status != UserCardStatus.Active ||
+                    card.ExpiresAt is not { } expiresAt ||
+                    expiresAt <= now ||
+                    card.Balances.All(balance => balance.RemainingAmount <= 0))
+                {
+                    return null;
+                }
+
+                List<CardExpiryNotification> existing = await db.CardExpiryNotifications
+                    .Where(record => record.CardId == cardId)
+                    .ToListAsync(ct);
+                HashSet<int> recordedThresholds = existing
+                    .Select(record => record.ThresholdDays)
+                    .ToHashSet();
+                int[] dueThresholds = [7, 1];
+                var records = new List<CardExpiryNotification>();
+                var eligibleThresholds = new List<int>();
+                TimeSpan grace = TimeSpan.FromHours(settings.Value.ExpiryGraceHours);
+
+                foreach (int thresholdDays in dueThresholds)
+                {
+                    if (recordedThresholds.Contains(thresholdDays))
+                    {
+                        continue;
+                    }
+
+                    DateTimeOffset thresholdAt = expiresAt.AddDays(-thresholdDays);
+                    if (now < thresholdAt)
+                    {
+                        continue;
+                    }
+
+                    bool activatedAfterSevenDayThreshold =
+                        thresholdDays == 7 &&
+                        card.ActivatedAt is { } activatedAt &&
+                        activatedAt > thresholdAt;
+                    bool withinGrace = now - thresholdAt <= grace;
+                    if (withinGrace && !activatedAfterSevenDayThreshold)
+                    {
+                        eligibleThresholds.Add(thresholdDays);
+                    }
+                    else
+                    {
+                        records.Add(CreateExpiryRecord(cardId, thresholdDays, ExpiryNotificationStatus.Skipped, now));
+                    }
+                }
+
+                Guid? notificationId = null;
+                if (eligibleThresholds.Count > 0)
+                {
+                    int selectedThreshold = eligibleThresholds.Min();
+                    foreach (int thresholdDays in eligibleThresholds)
+                    {
+                        if (thresholdDays != selectedThreshold)
+                        {
+                            records.Add(CreateExpiryRecord(cardId, thresholdDays, ExpiryNotificationStatus.Skipped, now));
+                        }
+                    }
+
+                    DateOnly cairoExpiryDate = CairoPeriodResolver.CairoDate(expiresAt);
+                    Notification notification = NotificationFactory.CardExpiring(
+                        card,
+                        selectedThreshold,
+                        cairoExpiryDate,
+                        now);
+                    db.Notifications.Add(notification);
+                    records.Add(CreateExpiryRecord(cardId, selectedThreshold, ExpiryNotificationStatus.Sent, now));
+                    notificationId = notification.Id;
+                }
+
+                if (records.Count == 0)
+                {
+                    return null;
+                }
+
+                db.CardExpiryNotifications.AddRange(records);
+                await db.SaveChangesAsync(ct);
+                return notificationId;
+            }, ct, IsolationLevel.Serializable);
         }
         catch (DbUpdateException exception) when (
-            DatabaseExceptionClassifier.IsTransientOrConflict(exception))
+            DatabaseExceptionClassifier.IsUniqueViolation(exception) ||
+            DatabaseExceptionClassifier.IsSnapshotConflict(exception))
         {
-            await transaction.RollbackAsync(ct);
             logger.LogWarning(
                 exception,
-                "Expiry notification write conflicted. IsDeadlock={IsDeadlock}",
-                DatabaseExceptionClassifier.IsDeadlock(exception));
+                "Expiry notification write conflicted. IsUniqueViolation={IsUniqueViolation}",
+                DatabaseExceptionClassifier.IsUniqueViolation(exception));
             return null;
         }
     }

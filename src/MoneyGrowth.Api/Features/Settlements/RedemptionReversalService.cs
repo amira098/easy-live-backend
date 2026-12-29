@@ -1,6 +1,5 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
@@ -22,15 +21,11 @@ public sealed class RedemptionReversalService(
         ReverseRedemptionRequest request,
         CancellationToken ct)
     {
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
-        Guid? notificationId = null;
         try
         {
-            ReverseRedemptionResponse response = await strategy.ExecuteAsync(async () =>
+            (ReverseRedemptionResponse Response, Guid? NotificationId) outcome =
+                await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                db.ChangeTracker.Clear();
-                await using IDbContextTransaction transaction =
-                    await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 Redemption? redemption = await db.Redemptions
                     .Include(item => item.Lines)
                         .ThenInclude(line => line.Allocations)
@@ -128,24 +123,24 @@ public sealed class RedemptionReversalService(
                     now);
                 db.Notifications.Add(notification);
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-                notificationId = notification.Id;
-                return new ReverseRedemptionResponse(
-                    redemption.Id,
-                    redemption.Status,
-                    now,
-                    request.Reason,
-                    reversalNotes,
-                    allocations,
-                    createsAdjustment);
-            });
+                return (
+                    new ReverseRedemptionResponse(
+                        redemption.Id,
+                        redemption.Status,
+                        now,
+                        request.Reason,
+                        reversalNotes,
+                        allocations,
+                        createsAdjustment),
+                    (Guid?)notification.Id);
+            }, ct, IsolationLevel.Serializable);
 
-            if (notificationId is { } createdId)
+            if (outcome.NotificationId is { } createdId)
             {
                 await notificationDelivery.DeliverAsync(createdId, ct);
             }
 
-            return response;
+            return outcome.Response;
         }
         catch (DbUpdateConcurrencyException)
         {

@@ -26,7 +26,11 @@ public sealed class CatalogEndpoints : IEndpoint
                     category.IsActive,
                     category.CreatedAt,
                     category.UpdatedAt))
-                .ToListAsync(ct)));
+                .ToListAsync(ct)))
+            .WithName("GetActiveCategories")
+            .WithSummary("List active categories")
+            .WithDescription("Returns active categories ordered by sort order and name.")
+            .Produces<IReadOnlyList<CategoryResponse>>();
 
         categories.MapGet("/{id:guid}/providers", async (
             Guid id,
@@ -66,7 +70,12 @@ public sealed class CatalogEndpoints : IEndpoint
                 pageResult.TotalCount);
 
             return Results.Ok(response);
-        });
+        })
+            .WithName("GetCategoryProviders")
+            .WithSummary("List active providers for a category")
+            .WithDescription("Returns paged active providers and their active branches; category and provider activity are enforced.")
+            .Produces<PagedResult<CatalogProviderResponse>>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static BranchResponse ToBranch(Domain.Branch branch)

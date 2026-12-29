@@ -52,6 +52,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
                 ct)))
             .WithName("GetAdminSettlements")
             .WithSummary("List settlements with provider, status and period filters")
+            .WithDescription("Returns paged settlements using optional provider, status, and inclusive period filters.")
             .Produces<PagedResult<SettlementResponse>>()
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
@@ -62,6 +63,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
             Results.Ok(await settlements.GetByIdAsync(id, ct)))
             .WithName("GetAdminSettlement")
             .WithSummary("Get settlement details and lines")
+            .WithDescription("Returns the settlement and its generated allocation lines.")
             .Produces<SettlementResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -76,6 +78,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
         })
             .WithName("ApproveSettlement")
             .WithSummary("Approve a draft settlement")
+            .WithDescription("Moves a draft settlement to Approved if its current state permits approval.")
             .Produces<SettlementResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
@@ -93,6 +96,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
             .WithValidation<PaySettlementRequest>()
             .WithName("PaySettlement")
             .WithSummary("Mark an approved settlement as paid")
+            .WithDescription("Records payment details and changes an approved settlement to Paid.")
             .Produces<SettlementResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
@@ -109,6 +113,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
         })
             .WithName("DeleteDraftSettlement")
             .WithSummary("Soft-delete a draft and release its lines for regeneration")
+            .WithDescription("Deletes only draft settlements and rejects approved or paid deletions.")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
@@ -123,6 +128,7 @@ public sealed class AdminSettlementEndpoints : IEndpoint
         })
             .WithName("ExportSettlementCsv")
             .WithSummary("Export settlement lines as UTF-8-BOM CSV")
+            .WithDescription("Returns a formula-safe CSV export for the specified settlement.")
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");
     }
 

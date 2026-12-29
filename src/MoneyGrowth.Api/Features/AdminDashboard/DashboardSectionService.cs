@@ -39,25 +39,38 @@ public sealed class DashboardSectionService(AppDbContext db) : IDashboardSection
         DashboardSectionUpdateRequest request,
         CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        DashboardSection? section = await db.DashboardSections
-            .FirstOrDefaultAsync(item => item.Id == sectionId, ct);
-        if (section is null)
+        return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
         {
-            throw new NotFoundException("The dashboard section was not found.");
-        }
-
-        section.Title = request.Title;
-        section.TitleAr = request.TitleAr;
-        section.IsEnabled = request.IsEnabled;
-        section.SortOrder = request.SortOrder;
-        db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-            adminUserId,
-            "DashboardSectionUpdated",
-            nameof(DashboardSection),
-            section.Id,
-            new
+            DashboardSection? section = await db.DashboardSections
+                .FirstOrDefaultAsync(item => item.Id == sectionId, ct);
+            if (section is null)
             {
+                throw new NotFoundException("The dashboard section was not found.");
+            }
+
+            section.Title = request.Title;
+            section.TitleAr = request.TitleAr;
+            section.IsEnabled = request.IsEnabled;
+            section.SortOrder = request.SortOrder;
+            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                adminUserId,
+                "DashboardSectionUpdated",
+                nameof(DashboardSection),
+                section.Id,
+                new
+                {
+                    section.Id,
+                    section.Key,
+                    section.Title,
+                    section.TitleAr,
+                    section.IsEnabled,
+                    section.SortOrder,
+                    section.Kind,
+                    section.Target
+                }));
+
+            await db.SaveChangesAsync(ct);
+            return new DashboardSectionResponse(
                 section.Id,
                 section.Key,
                 section.Title,
@@ -65,19 +78,7 @@ public sealed class DashboardSectionService(AppDbContext db) : IDashboardSection
                 section.IsEnabled,
                 section.SortOrder,
                 section.Kind,
-                section.Target
-            }));
-
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
-        return new DashboardSectionResponse(
-            section.Id,
-            section.Key,
-            section.Title,
-            section.TitleAr,
-            section.IsEnabled,
-            section.SortOrder,
-            section.Kind,
-            section.Target);
+                section.Target);
+        }, ct);
     }
 }

@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using System.Text.Json;
 using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Common.Endpoints;
@@ -90,16 +89,25 @@ public sealed class UserCardEndpoints : IEndpoint
                 ct);
             if (!paymentResult.Accepted)
             {
-                await using IDbContextTransaction transaction =
-                    await db.Database.BeginTransactionAsync(ct);
-                card.Status = UserCardStatus.Cancelled;
-                Notification notification = NotificationFactory.CardCancelled(
-                    card,
-                    timeProvider.GetUtcNow());
-                db.Notifications.Add(notification);
-                await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-                await notificationDelivery.DeliverAsync(notification.Id, ct);
+                Guid notificationId = await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
+                {
+                    UserCard? rejectedCard = await db.UserCards
+                        .FirstOrDefaultAsync(item => item.Id == card.Id, ct);
+                    if (rejectedCard is null)
+                    {
+                        throw new InvalidOperationException(
+                            "The pending-payment card disappeared before payment rejection was recorded.");
+                    }
+
+                    rejectedCard.Status = UserCardStatus.Cancelled;
+                    Notification notification = NotificationFactory.CardCancelled(
+                        rejectedCard,
+                        timeProvider.GetUtcNow());
+                    db.Notifications.Add(notification);
+                    await db.SaveChangesAsync(ct);
+                    return notification.Id;
+                }, ct);
+                await notificationDelivery.DeliverAsync(notificationId, ct);
                 throw new AppException(
                     StatusCodes.Status400BadRequest,
                     "Payment rejected",
@@ -109,7 +117,13 @@ public sealed class UserCardEndpoints : IEndpoint
             await db.Entry(card).Collection(item => item.Balances).LoadAsync(ct);
             return Results.Created($"/api/cards/{card.Id}", ToCard(card));
         })
-            .WithValidation<PurchaseCardRequest>();
+            .WithValidation<PurchaseCardRequest>()
+            .WithName("PurchaseCard")
+            .WithSummary("Purchase an active card plan")
+            .WithDescription("Creates a PendingPayment card and snapshots the plan entitlements and price.")
+            .Produces<UserCardResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
 
         cards.MapGet("/my", async (
             ICurrentUser currentUser,
@@ -134,7 +148,12 @@ public sealed class UserCardEndpoints : IEndpoint
                 .OrderByDescending(card => card.PurchasedAt)
                 .Select(ToCard)
                 .ToList());
-        });
+        })
+            .WithName("GetMyCards")
+            .WithSummary("List the authenticated user's cards")
+            .WithDescription("Returns owned cards and balances ordered by purchase time.")
+            .Produces<IReadOnlyList<UserCardResponse>>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
 
         app.MapGet("/api/wallet/transactions", async (
             ICurrentUser currentUser,
@@ -195,7 +214,12 @@ public sealed class UserCardEndpoints : IEndpoint
                 normalizedPage,
                 normalizedSize,
                 totalCount));
-        });
+        })
+            .WithName("GetMyWalletTransactions")
+            .WithSummary("List wallet ledger transactions")
+            .WithDescription("Returns the authenticated user's ledger entries, optionally filtered by card and time.")
+            .Produces<IReadOnlyList<LedgerEntryResponse>>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
     }
 
     private static UserCardResponse ToCard(UserCard card)

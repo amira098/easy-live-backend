@@ -198,40 +198,56 @@ public sealed class AuthService(
 
         try
         {
-            await using var transaction =
-                await db.Database.BeginTransactionAsync(cancellationToken);
-            AppUser user = authenticatedUser;
-            if (!await userManager.CheckPasswordAsync(user, request.CurrentPassword))
-            {
-                await userManager.AccessFailedAsync(user);
-                await transaction.CommitAsync(cancellationToken);
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Invalid password",
-                    "The current password is incorrect.");
-            }
-
-            IdentityResult changed = await userManager.ChangePasswordAsync(
-                user,
-                request.CurrentPassword,
-                request.NewPassword);
-            if (!changed.Succeeded)
-            {
-                if (changed.Errors.Any(error => error.Code == "PasswordMismatch"))
+            (AuthResponse? Response, AppException? Error) outcome =
+                await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
-                    await userManager.AccessFailedAsync(user);
-                    await transaction.CommitAsync(cancellationToken);
-                }
+                    AppUser? user = await userManager.FindByIdAsync(userId.ToString());
+                    if (user is null)
+                    {
+                        throw new AppException(
+                            StatusCodes.Status401Unauthorized,
+                            "Unauthorized",
+                            "The authenticated user was not found.");
+                    }
 
-                throw InvalidPassword(changed);
+                    if (!await userManager.CheckPasswordAsync(user, request.CurrentPassword))
+                    {
+                        await userManager.AccessFailedAsync(user);
+                        return ((AuthResponse?)null, new AppException(
+                            StatusCodes.Status400BadRequest,
+                            "Invalid password",
+                            "The current password is incorrect."));
+                    }
+
+                    IdentityResult changed = await userManager.ChangePasswordAsync(
+                        user,
+                        request.CurrentPassword,
+                        request.NewPassword);
+                    if (!changed.Succeeded)
+                    {
+                        if (changed.Errors.Any(error => error.Code == "PasswordMismatch"))
+                        {
+                            await userManager.AccessFailedAsync(user);
+                            return ((AuthResponse?)null, InvalidPassword(changed));
+                        }
+
+                        throw InvalidPassword(changed);
+                    }
+
+                    user.MustChangePassword = false;
+                    await db.SaveChangesAsync(cancellationToken);
+                    await RevokeAllForUserAsync(user.Id, timeProvider.GetUtcNow(), cancellationToken);
+                    AuthResponse response = await IssueTokensAsync(user, cancellationToken);
+                    return (response, (AppException?)null);
+                }, cancellationToken);
+
+            if (outcome.Error is not null)
+            {
+                throw outcome.Error;
             }
 
-            user.MustChangePassword = false;
-            await db.SaveChangesAsync(cancellationToken);
-            await RevokeAllForUserAsync(user.Id, timeProvider.GetUtcNow(), cancellationToken);
-            AuthResponse response = await IssueTokensAsync(user, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return response;
+            return outcome.Response
+                ?? throw new InvalidOperationException("Password change completed without an authentication response.");
         }
         catch (Exception exception) when (
             DatabaseExceptionClassifier.IsTransientOrConflict(exception))
@@ -250,29 +266,28 @@ public sealed class AuthService(
     {
         try
         {
-            await using var transaction =
-                await db.Database.BeginTransactionAsync(cancellationToken);
-            AppUser? user = await db.Users.FirstOrDefaultAsync(
-                candidate => candidate.Id == userId,
-                cancellationToken);
-            if (user is null || user.EmailConfirmed)
+            await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Email confirmation failed",
-                    "The confirmation link is invalid or has expired.");
-            }
+                AppUser? user = await db.Users.FirstOrDefaultAsync(
+                    candidate => candidate.Id == userId,
+                    cancellationToken);
+                if (user is null || user.EmailConfirmed)
+                {
+                    throw new AppException(
+                        StatusCodes.Status400BadRequest,
+                        "Email confirmation failed",
+                        "The confirmation link is invalid or has expired.");
+                }
 
-            IdentityResult confirmed = await userManager.ConfirmEmailAsync(user, token);
-            if (!confirmed.Succeeded)
-            {
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Email confirmation failed",
-                    "The confirmation link is invalid or has expired.");
-            }
-
-            await transaction.CommitAsync(cancellationToken);
+                IdentityResult confirmed = await userManager.ConfirmEmailAsync(user, token);
+                if (!confirmed.Succeeded)
+                {
+                    throw new AppException(
+                        StatusCodes.Status400BadRequest,
+                        "Email confirmation failed",
+                        "The confirmation link is invalid or has expired.");
+                }
+            }, cancellationToken);
         }
         catch (Exception exception) when (
             DatabaseExceptionClassifier.IsTransientOrConflict(exception))
@@ -339,27 +354,27 @@ public sealed class AuthService(
 
         try
         {
-            await using var transaction =
-                await db.Database.BeginTransactionAsync(cancellationToken);
-            AppUser? user = await userManager.FindByEmailAsync(request.Email);
-            if (user is null)
+            await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                throw InvalidReset();
-            }
+                AppUser? user = await userManager.FindByEmailAsync(request.Email);
+                if (user is null)
+                {
+                    throw InvalidReset();
+                }
 
-            IdentityResult reset = await userManager.ResetPasswordAsync(
-                user,
-                request.Token,
-                request.NewPassword);
-            if (!reset.Succeeded)
-            {
-                throw InvalidReset();
-            }
+                IdentityResult reset = await userManager.ResetPasswordAsync(
+                    user,
+                    request.Token,
+                    request.NewPassword);
+                if (!reset.Succeeded)
+                {
+                    throw InvalidReset();
+                }
 
-            user.MustChangePassword = false;
-            await db.SaveChangesAsync(cancellationToken);
-            await RevokeAllForUserAsync(user.Id, timeProvider.GetUtcNow(), cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+                user.MustChangePassword = false;
+                await db.SaveChangesAsync(cancellationToken);
+                await RevokeAllForUserAsync(user.Id, timeProvider.GetUtcNow(), cancellationToken);
+            }, cancellationToken);
         }
         catch (Exception exception) when (
             DatabaseExceptionClassifier.IsTransientOrConflict(exception))

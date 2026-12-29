@@ -3,7 +3,6 @@ using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
 using MoneyGrowth.Api.Common.Observability;
@@ -27,26 +26,15 @@ public sealed class RedemptionService(
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         string tokenValue = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-        var token = new RedemptionToken
+        Guid tokenId = Guid.CreateVersion7();
+        string tokenHash = HashToken(tokenValue);
+        DateTimeOffset expiresAt = now.AddSeconds(TokenLifetimeSeconds);
+        await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
         {
-            UserId = userId,
-            TokenHash = HashToken(tokenValue),
-            ExpiresAt = now.AddSeconds(TokenLifetimeSeconds),
-            Status = RedemptionTokenStatus.Active
-        };
-
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
-        {
-            db.ChangeTracker.Clear();
-            await using IDbContextTransaction transaction =
-                await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-
             RedemptionToken? alreadyCreated = await db.RedemptionTokens
-                .FirstOrDefaultAsync(existing => existing.Id == token.Id, ct);
+                .FirstOrDefaultAsync(existing => existing.Id == tokenId, ct);
             if (alreadyCreated is not null)
             {
-                await transaction.CommitAsync(ct);
                 return;
             }
 
@@ -64,6 +52,14 @@ public sealed class RedemptionService(
                     "An active, unexpired card is required to create a redemption QR token.");
             }
 
+            var token = new RedemptionToken
+            {
+                Id = tokenId,
+                UserId = userId,
+                TokenHash = tokenHash,
+                ExpiresAt = expiresAt,
+                Status = RedemptionTokenStatus.Active
+            };
             List<RedemptionToken> previousTokens = await db.RedemptionTokens
                 .Where(existing =>
                     existing.UserId == userId &&
@@ -77,11 +73,10 @@ public sealed class RedemptionService(
 
             db.RedemptionTokens.Add(token);
             await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-        });
+        }, ct, IsolationLevel.Serializable);
 
         metrics.RecordQrTokenCreated();
-        return new CreateRedemptionTokenResponse(token.Id, tokenValue, token.ExpiresAt);
+        return new CreateRedemptionTokenResponse(tokenId, tokenValue, expiresAt);
     }
 
     public async Task<RedemptionTokenStatusResponse> GetTokenStatusAsync(
@@ -169,20 +164,14 @@ public sealed class RedemptionService(
         CancellationToken ct)
     {
         string tokenHash = HashToken(request.Token);
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
-        Guid? notificationId = null;
 
         for (int attempt = 0; attempt < MaximumConcurrencyAttempts; attempt++)
         {
             try
             {
                 (RedemptionResponse response, Guid? createdNotificationId) =
-                    await strategy.ExecuteAsync(async () =>
+                    await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
-                    db.ChangeTracker.Clear();
-                    await using IDbContextTransaction transaction =
-                        await db.Database.BeginTransactionAsync(ct);
-
                     CashierContext cashier = await GetCashierContextAsync(cashierUserId, ct);
                     Redemption? existing = await FindByIdempotencyKeyAsync(
                         cashier.Branch.Id,
@@ -190,7 +179,6 @@ public sealed class RedemptionService(
                         ct);
                     if (existing is not null)
                     {
-                        await transaction.CommitAsync(ct);
                         return (ToRedemptionResponse(existing), (Guid?)null);
                     }
 
@@ -282,12 +270,10 @@ public sealed class RedemptionService(
                         now);
                     db.Notifications.Add(notification);
                     await db.SaveChangesAsync(ct);
-                    await transaction.CommitAsync(ct);
                     return (ToRedemptionResponse(redemption), (Guid?)notification.Id);
-                });
+                }, ct);
 
-                notificationId = createdNotificationId;
-                if (notificationId is { } createdId)
+                if (createdNotificationId is { } createdId)
                 {
                     metrics.RecordRedemptionCompleted();
                     await notificationDelivery.DeliverAsync(createdId, ct);

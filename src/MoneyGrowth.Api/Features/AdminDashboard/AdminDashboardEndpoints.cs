@@ -32,6 +32,7 @@ public sealed class AdminDashboardEndpoints : IEndpoint
             Results.Ok(await service.GetAsync(includeDisabled ?? false, ct)))
             .WithName("GetAdminDashboardSections")
             .WithSummary("List dashboard sections in display order")
+            .WithDescription("Optionally includes disabled sections; stable section keys and kinds cannot be edited.")
             .Produces<IReadOnlyList<DashboardSectionResponse>>();
 
         sections.MapPut("/{id:guid}", async (
@@ -48,6 +49,7 @@ public sealed class AdminDashboardEndpoints : IEndpoint
             .WithValidation<DashboardSectionUpdateRequest>()
             .WithName("UpdateAdminDashboardSection")
             .WithSummary("Edit a section title, enabled state, or sort order")
+            .WithDescription("Updates mutable presentation fields only for the selected dashboard section.")
             .Produces<DashboardSectionResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
     }

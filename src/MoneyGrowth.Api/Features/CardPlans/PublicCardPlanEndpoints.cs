@@ -41,7 +41,11 @@ public sealed class PublicCardPlanEndpoints : IEndpoint
                 .ToListAsync(ct);
 
             return Results.Ok(result);
-        });
+        })
+            .WithName("GetActiveCardPlanGroups")
+            .WithSummary("List active card-plan groups")
+            .WithDescription("Filters active groups by category and group type.")
+            .Produces<IReadOnlyList<CardPlanGroupResponse>>();
 
         groups.MapGet("/{id:guid}/plans", async (
             Guid id,
@@ -65,7 +69,12 @@ public sealed class PublicCardPlanEndpoints : IEndpoint
 
             var response = plans.Select(ToPlan).ToList();
             return Results.Ok(response);
-        });
+        })
+            .WithName("GetActiveCardPlans")
+            .WithSummary("List active plans for a card-plan group")
+            .WithDescription("Returns active plans and their entitlements for an active group.")
+            .Produces<IReadOnlyList<CardPlanResponse>>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static CardPlanGroupResponse ToGroup(CardPlanGroup group)

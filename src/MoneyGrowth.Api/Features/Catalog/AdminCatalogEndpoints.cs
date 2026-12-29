@@ -26,7 +26,11 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 .OrderBy(category => category.SortOrder)
                 .ThenBy(category => category.Name)
                 .Select(category => ToCategory(category))
-                .ToListAsync(ct)));
+                .ToListAsync(ct)))
+            .WithName("GetAdminCategories")
+            .WithSummary("List categories")
+            .WithDescription("Returns categories including inactive entries, ordered by sort order and name.")
+            .Produces<IReadOnlyList<CategoryResponse>>();
 
         categories.MapGet("/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
@@ -34,7 +38,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             return category is null
                 ? Results.NotFound()
                 : Results.Ok(ToCategory(category));
-        });
+        })
+            .WithName("GetAdminCategory")
+            .WithSummary("Get a category")
+            .WithDescription("Returns a category by ID, including inactive categories.")
+            .Produces<CategoryResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         categories.MapPost("/", async (
             CategoryUpsertRequest request,
@@ -58,7 +67,13 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/admin/categories/{category.Id}", ToCategory(category));
         })
-            .WithValidation<CategoryUpsertRequest>();
+            .WithValidation<CategoryUpsertRequest>()
+            .WithName("CreateAdminCategory")
+            .WithSummary("Create a category")
+            .WithDescription("Creates a category; category names must be unique.")
+            .Produces<CategoryResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status409Conflict);
 
         categories.MapPut("/{id:guid}", async (
             Guid id,
@@ -97,7 +112,14 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToCategory(category));
         })
-            .WithValidation<CategoryUpsertRequest>();
+            .WithValidation<CategoryUpsertRequest>()
+            .WithName("UpdateAdminCategory")
+            .WithSummary("Update a category")
+            .WithDescription("Updates category fields and records an audit entry when it is disabled.")
+            .Produces<CategoryResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
 
         categories.MapDelete("/{id:guid}", async (
             Guid id,
@@ -125,7 +147,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminCategory")
+            .WithSummary("Deactivate a category")
+            .WithDescription("Soft-deactivates a category and records an audit entry once.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         RouteGroupBuilder providers = admin.MapGroup("/providers");
 
@@ -133,7 +160,11 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             Results.Ok(await db.Providers
                 .OrderBy(provider => provider.Name)
                 .Select(provider => ToProvider(provider))
-                .ToListAsync(ct)));
+                .ToListAsync(ct)))
+            .WithName("GetAdminProviders")
+            .WithSummary("List providers")
+            .WithDescription("Returns providers including inactive entries.")
+            .Produces<IReadOnlyList<ProviderResponse>>();
 
         providers.MapGet("/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
@@ -141,7 +172,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             return provider is null
                 ? Results.NotFound()
                 : Results.Ok(ToProvider(provider));
-        });
+        })
+            .WithName("GetAdminProvider")
+            .WithSummary("Get a provider")
+            .WithDescription("Returns provider details, including inactive providers.")
+            .Produces<ProviderResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providers.MapPost("/", async (
             CreateProviderRequest request,
@@ -216,7 +252,13 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 $"/api/admin/providers/{provider.Id}",
                 ToProvider(provider, temporaryPassword));
         })
-            .WithValidation<CreateProviderRequest>();
+            .WithValidation<CreateProviderRequest>()
+            .WithName("CreateAdminProvider")
+            .WithSummary("Create a provider and owner account")
+            .WithDescription("Creates the provider owner with a generated temporary password and marks MustChangePassword.")
+            .Produces<ProviderResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status409Conflict);
 
         providers.MapPut("/{id:guid}", async (
             Guid id,
@@ -260,7 +302,14 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToProvider(provider));
         })
-            .WithValidation<UpdateProviderRequest>();
+            .WithValidation<UpdateProviderRequest>()
+            .WithName("UpdateAdminProvider")
+            .WithSummary("Update a provider")
+            .WithDescription("Updates provider fields and records an audit entry when it is disabled.")
+            .Produces<ProviderResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
 
         providers.MapDelete("/{id:guid}", async (
             Guid id,
@@ -288,7 +337,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminProvider")
+            .WithSummary("Deactivate a provider")
+            .WithDescription("Soft-deactivates a provider and records an audit entry once.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         RouteGroupBuilder branches = providers.MapGroup("/{providerId:guid}/branches");
 
@@ -297,7 +351,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
                 .Where(branch => branch.ProviderId == providerId)
                 .OrderBy(branch => branch.Name)
                 .Select(branch => ToBranch(branch))
-                .ToListAsync(ct)));
+                .ToListAsync(ct)))
+            .WithName("GetAdminProviderBranches")
+            .WithSummary("List provider branches")
+            .WithDescription("Returns branches for the specified provider, including inactive branches.")
+            .Produces<IReadOnlyList<BranchResponse>>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         branches.MapPost("/", async (
             Guid providerId,
@@ -323,7 +382,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/admin/providers/{providerId}/branches/{branch.Id}", ToBranch(branch));
         })
-            .WithValidation<CreateBranchRequest>();
+            .WithValidation<CreateBranchRequest>()
+            .WithName("CreateAdminBranch")
+            .WithSummary("Create a provider branch")
+            .WithDescription("Creates a branch under an existing provider.")
+            .Produces<BranchResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         branches.MapPut("/{branchId:guid}", async (
             Guid providerId,
@@ -360,7 +424,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToBranch(branch));
         })
-            .WithValidation<UpdateBranchRequest>();
+            .WithValidation<UpdateBranchRequest>()
+            .WithName("UpdateAdminBranch")
+            .WithSummary("Update a provider branch")
+            .WithDescription("Updates branch fields and records an audit entry when it is disabled.")
+            .Produces<BranchResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         branches.MapDelete("/{branchId:guid}", async (
             Guid providerId,
@@ -391,7 +460,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminBranch")
+            .WithSummary("Deactivate a provider branch")
+            .WithDescription("Soft-deactivates a branch belonging to the specified provider.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         admin.MapPost("/staff", async (
             AssignStaffRequest request,
@@ -445,7 +519,14 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/admin/staff/{staff.Id}", ToStaff(staff));
         })
-            .WithValidation<AssignStaffRequest>();
+            .WithValidation<AssignStaffRequest>()
+            .WithName("AssignAdminStaff")
+            .WithSummary("Assign or reactivate staff for a branch")
+            .WithDescription("Creates or reactivates a staff assignment and ensures the Cashier role is present.")
+            .Produces<StaffMemberResponse>(StatusCodes.Status201Created)
+            .Produces<StaffMemberResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         admin.MapDelete("/staff/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
@@ -458,7 +539,12 @@ public sealed class AdminCatalogEndpoints : IEndpoint
             staff.IsActive = false;
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminStaff")
+            .WithSummary("Deactivate a staff assignment")
+            .WithDescription("Soft-deactivates a staff assignment without deleting the record.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static CategoryResponse ToCategory(Category category)

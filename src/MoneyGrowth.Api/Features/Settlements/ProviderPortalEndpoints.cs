@@ -54,6 +54,7 @@ public sealed class ProviderPortalEndpoints : IEndpoint
         })
             .WithName("GetProviderTransaction")
             .WithSummary("Get one transaction owned by this provider")
+            .WithDescription("Returns 404 if the redemption is outside the authenticated provider's ownership.")
             .Produces<ProviderTransactionResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -83,6 +84,7 @@ public sealed class ProviderPortalEndpoints : IEndpoint
         })
             .WithName("GetProviderSettlements")
             .WithSummary("List this provider's read-only settlements")
+            .WithDescription("Uses the provider owner relationship resolved from the authenticated account.")
             .Produces<PagedResult<SettlementResponse>>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -97,6 +99,7 @@ public sealed class ProviderPortalEndpoints : IEndpoint
         })
             .WithName("GetProviderSettlement")
             .WithSummary("Get one settlement owned by this provider")
+            .WithDescription("Returns 404 if the settlement is outside the authenticated provider's ownership.")
             .Produces<SettlementResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
     }

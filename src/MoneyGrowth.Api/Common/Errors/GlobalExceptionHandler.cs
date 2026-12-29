@@ -44,6 +44,13 @@ public sealed class GlobalExceptionHandler(
                 logger.LogWarning(exception, "Concurrency conflict.");
                 break;
 
+            case Exception when DatabaseExceptionClassifier.IsUniqueViolation(exception):
+                status = StatusCodes.Status409Conflict;
+                title = "Conflict";
+                detail = "The request conflicts with an existing resource.";
+                logger.LogWarning(exception, "Unique constraint conflict.");
+                break;
+
             default:
                 status = StatusCodes.Status500InternalServerError;
                 title = "An unexpected error occurred";

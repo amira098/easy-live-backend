@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Common.Endpoints;
 using MoneyGrowth.Api.Common.Errors;
@@ -40,14 +39,23 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
                 .Select(group => ToGroup(group))
                 .ToListAsync(ct);
             return Results.Ok(result);
-        });
+        })
+            .WithName("GetAdminCardPlanGroups")
+            .WithSummary("List card-plan groups")
+            .WithDescription("Lists groups with optional type and category filters.")
+            .Produces<IReadOnlyList<CardPlanGroupResponse>>();
 
         groups.MapGet("/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
             CardPlanGroup? group = await db.CardPlanGroups.FirstOrDefaultAsync(
                 item => item.Id == id, ct);
             return group is null ? Results.NotFound() : Results.Ok(ToGroup(group));
-        });
+        })
+            .WithName("GetAdminCardPlanGroup")
+            .WithSummary("Get a card-plan group")
+            .WithDescription("Returns a card-plan group by ID.")
+            .Produces<CardPlanGroupResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         groups.MapPost("/", async (CardPlanGroupUpsertRequest request,
             AppDbContext db, CancellationToken ct) =>
@@ -68,7 +76,12 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/admin/card-plan-groups/{group.Id}", ToGroup(group));
         })
-            .WithValidation<CardPlanGroupUpsertRequest>();
+            .WithValidation<CardPlanGroupUpsertRequest>()
+            .WithName("CreateAdminCardPlanGroup")
+            .WithSummary("Create a card-plan group")
+            .WithDescription("Creates a category-specific or general card-plan group.")
+            .Produces<CardPlanGroupResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
 
         groups.MapPut("/{id:guid}", async (Guid id, CardPlanGroupUpsertRequest request,
             AppDbContext db, CancellationToken ct) =>
@@ -92,7 +105,13 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToGroup(group));
         })
-            .WithValidation<CardPlanGroupUpsertRequest>();
+            .WithValidation<CardPlanGroupUpsertRequest>()
+            .WithName("UpdateAdminCardPlanGroup")
+            .WithSummary("Update a card-plan group")
+            .WithDescription("Updates group fields and category applicability.")
+            .Produces<CardPlanGroupResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         groups.MapDelete("/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
@@ -106,7 +125,12 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             group.IsActive = false;
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminCardPlanGroup")
+            .WithSummary("Deactivate a card-plan group")
+            .WithDescription("Soft-deactivates a card-plan group.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         RouteGroupBuilder plans = admin.MapGroup("/card-plans");
 
@@ -126,7 +150,11 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
                 .Select(plan => ToPlan(plan))
                 .ToListAsync(ct);
             return Results.Ok(result);
-        });
+        })
+            .WithName("GetAdminCardPlans")
+            .WithSummary("List card plans")
+            .WithDescription("Lists plans and entitlements, optionally filtered by group.")
+            .Produces<IReadOnlyList<CardPlanResponse>>();
 
         plans.MapGet("/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
@@ -134,56 +162,65 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
                 .Include(item => item.Entitlements)
                 .FirstOrDefaultAsync(item => item.Id == id, ct);
             return plan is null ? Results.NotFound() : Results.Ok(ToPlan(plan));
-        });
+        })
+            .WithName("GetAdminCardPlan")
+            .WithSummary("Get a card plan")
+            .WithDescription("Returns a card plan and all of its entitlements.")
+            .Produces<CardPlanResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         plans.MapPost("/", async (CreateCardPlanRequest request,
             AppDbContext db, CancellationToken ct) =>
         {
-            if (!await db.CardPlanGroups.AnyAsync(
-                group => group.Id == request.CardPlanGroupId, ct))
+            return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Invalid plan group",
-                    "The card-plan group does not exist.");
-            }
-
-            await ValidateEntitlementsAsync(request.Entitlements, db, ct);
-
-            await using IDbContextTransaction transaction =
-                await db.Database.BeginTransactionAsync(ct);
-
-            var plan = new CardPlan
-            {
-                CardPlanGroupId = request.CardPlanGroupId,
-                Name = request.Name,
-                Price = request.Price,
-                ValidityDays = request.ValidityDays,
-                IsActive = request.IsActive,
-                SortOrder = request.SortOrder
-            };
-            db.CardPlans.Add(plan);
-            await db.SaveChangesAsync(ct);
-
-            foreach (CardPlanEntitlementRequest entitlementRequest in request.Entitlements)
-            {
-                db.CardPlanEntitlements.Add(new CardPlanEntitlement
+                if (!await db.CardPlanGroups.AnyAsync(
+                    group => group.Id == request.CardPlanGroupId, ct))
                 {
-                    CardPlanId = plan.Id,
-                    Kind = entitlementRequest.Kind,
-                    Amount = entitlementRequest.Amount,
-                    CategoryId = entitlementRequest.CategoryId,
-                    ServiceCode = entitlementRequest.ServiceCode
-                });
-            }
+                    throw new AppException(
+                        StatusCodes.Status400BadRequest,
+                        "Invalid plan group",
+                        "The card-plan group does not exist.");
+                }
 
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            await db.Entry(plan).Collection(item => item.Entitlements).LoadAsync(ct);
+                await ValidateEntitlementsAsync(request.Entitlements, db, ct);
 
-            return Results.Created($"/api/admin/card-plans/{plan.Id}", ToPlan(plan));
+                var plan = new CardPlan
+                {
+                    CardPlanGroupId = request.CardPlanGroupId,
+                    Name = request.Name,
+                    Price = request.Price,
+                    ValidityDays = request.ValidityDays,
+                    IsActive = request.IsActive,
+                    SortOrder = request.SortOrder
+                };
+                db.CardPlans.Add(plan);
+                await db.SaveChangesAsync(ct);
+
+                foreach (CardPlanEntitlementRequest entitlementRequest in request.Entitlements)
+                {
+                    db.CardPlanEntitlements.Add(new CardPlanEntitlement
+                    {
+                        CardPlanId = plan.Id,
+                        Kind = entitlementRequest.Kind,
+                        Amount = entitlementRequest.Amount,
+                        CategoryId = entitlementRequest.CategoryId,
+                        ServiceCode = entitlementRequest.ServiceCode
+                    });
+                }
+
+                await db.SaveChangesAsync(ct);
+                await db.Entry(plan).Collection(item => item.Entitlements).LoadAsync(ct);
+
+                return Results.Created($"/api/admin/card-plans/{plan.Id}", ToPlan(plan));
+            }, ct);
         })
-            .WithValidation<CreateCardPlanRequest>();
+            .WithValidation<CreateCardPlanRequest>()
+            .WithName("CreateAdminCardPlan")
+            .WithSummary("Create a card plan with entitlements")
+            .WithDescription("Creates a plan and its entitlement records in one transaction.")
+            .Produces<CardPlanResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
 
         plans.MapPut("/{id:guid}", async (Guid id, UpdateCardPlanRequest request,
             AppDbContext db, CancellationToken ct) =>
@@ -204,7 +241,12 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToPlan(plan));
         })
-            .WithValidation<UpdateCardPlanRequest>();
+            .WithValidation<UpdateCardPlanRequest>()
+            .WithName("UpdateAdminCardPlan")
+            .WithSummary("Update card-plan details")
+            .WithDescription("Updates plan name, price, validity, activity, and sort order.")
+            .Produces<CardPlanResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         plans.MapPatch("/{id:guid}/activate", async (
             Guid id,
@@ -234,7 +276,12 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToPlan(plan));
-        });
+        })
+            .WithName("ActivateAdminCardPlan")
+            .WithSummary("Activate a card plan")
+            .WithDescription("Activates a plan and writes an audit entry only on a state change.")
+            .Produces<CardPlanResponse>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         plans.MapPatch("/{id:guid}/deactivate", async (
             Guid id,
@@ -264,51 +311,60 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeactivateAdminCardPlan")
+            .WithSummary("Deactivate a card plan")
+            .WithDescription("Soft-deactivates a plan and writes an audit entry only on a state change.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         plans.MapPost("/{id:guid}/duplicate", async (Guid id, AppDbContext db, CancellationToken ct) =>
         {
-            CardPlan? source = await db.CardPlans
-                .Include(plan => plan.Entitlements)
-                .FirstOrDefaultAsync(plan => plan.Id == id, ct);
-            if (source is null)
+            return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                return Results.NotFound();
-            }
-
-            await using IDbContextTransaction transaction =
-                await db.Database.BeginTransactionAsync(ct);
-
-            var duplicate = new CardPlan
-            {
-                CardPlanGroupId = source.CardPlanGroupId,
-                Name = $"{source.Name} Copy",
-                Price = source.Price,
-                ValidityDays = source.ValidityDays,
-                IsActive = false,
-                SortOrder = source.SortOrder
-            };
-            db.CardPlans.Add(duplicate);
-            await db.SaveChangesAsync(ct);
-
-            foreach (CardPlanEntitlement entitlement in source.Entitlements)
-            {
-                db.CardPlanEntitlements.Add(new CardPlanEntitlement
+                CardPlan? source = await db.CardPlans
+                    .Include(plan => plan.Entitlements)
+                    .FirstOrDefaultAsync(plan => plan.Id == id, ct);
+                if (source is null)
                 {
-                    CardPlanId = duplicate.Id,
-                    Kind = entitlement.Kind,
-                    Amount = entitlement.Amount,
-                    CategoryId = entitlement.CategoryId,
-                    ServiceCode = entitlement.ServiceCode
-                });
-            }
+                    return Results.NotFound();
+                }
 
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            await db.Entry(duplicate).Collection(plan => plan.Entitlements).LoadAsync(ct);
+                var duplicate = new CardPlan
+                {
+                    CardPlanGroupId = source.CardPlanGroupId,
+                    Name = $"{source.Name} Copy",
+                    Price = source.Price,
+                    ValidityDays = source.ValidityDays,
+                    IsActive = false,
+                    SortOrder = source.SortOrder
+                };
+                db.CardPlans.Add(duplicate);
+                await db.SaveChangesAsync(ct);
 
-            return Results.Created($"/api/admin/card-plans/{duplicate.Id}", ToPlan(duplicate));
-        });
+                foreach (CardPlanEntitlement entitlement in source.Entitlements)
+                {
+                    db.CardPlanEntitlements.Add(new CardPlanEntitlement
+                    {
+                        CardPlanId = duplicate.Id,
+                        Kind = entitlement.Kind,
+                        Amount = entitlement.Amount,
+                        CategoryId = entitlement.CategoryId,
+                        ServiceCode = entitlement.ServiceCode
+                    });
+                }
+
+                await db.SaveChangesAsync(ct);
+                await db.Entry(duplicate).Collection(plan => plan.Entitlements).LoadAsync(ct);
+
+                return Results.Created($"/api/admin/card-plans/{duplicate.Id}", ToPlan(duplicate));
+            }, ct);
+        })
+            .WithName("DuplicateAdminCardPlan")
+            .WithSummary("Duplicate a card plan and entitlements")
+            .WithDescription("Creates an inactive copy with the source plan's entitlements.")
+            .Produces<CardPlanResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         plans.MapDelete("/{id:guid}", async (
             Guid id,
@@ -337,7 +393,12 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
 
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeleteAdminCardPlan")
+            .WithSummary("Deactivate a card plan")
+            .WithDescription("Soft-deactivates a plan and writes an audit entry only on a state change.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         RouteGroupBuilder entitlements = plans.MapGroup("/{planId:guid}/entitlements");
 
@@ -366,7 +427,13 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
                 $"/api/admin/card-plans/{planId}/entitlements/{entitlement.Id}",
                 ToEntitlement(entitlement));
         })
-            .WithValidation<CardPlanEntitlementRequest>();
+            .WithValidation<CardPlanEntitlementRequest>()
+            .WithName("CreateAdminCardPlanEntitlement")
+            .WithSummary("Add an entitlement to a card plan")
+            .WithDescription("Adds an entitlement after validating its category or service scope.")
+            .Produces<CardPlanEntitlementResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         entitlements.MapPut("/{entitlementId:guid}", async (
             Guid planId,
@@ -391,7 +458,13 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToEntitlement(entitlement));
         })
-            .WithValidation<CardPlanEntitlementRequest>();
+            .WithValidation<CardPlanEntitlementRequest>()
+            .WithName("UpdateAdminCardPlanEntitlement")
+            .WithSummary("Update a card-plan entitlement")
+            .WithDescription("Updates an entitlement belonging to the specified plan.")
+            .Produces<CardPlanEntitlementResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         entitlements.MapDelete("/{entitlementId:guid}", async (
             Guid planId,
@@ -421,7 +494,13 @@ public sealed class AdminCardPlanEndpoints : IEndpoint
             db.CardPlanEntitlements.Remove(entitlement);
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeleteAdminCardPlanEntitlement")
+            .WithSummary("Remove a card-plan entitlement")
+            .WithDescription("Removes an entitlement unless it is the plan's final entitlement.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static async Task ValidateGroupRequestAsync(

@@ -18,69 +18,75 @@ public static class DbSeeder
         var db = services.GetRequiredService<AppDbContext>();
         var configuration = services.GetRequiredService<IConfiguration>();
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(DbSeeder));
-
-        foreach (DashboardSection section in DashboardSectionDefaults.Create())
-        {
-            if (!await db.DashboardSections.AnyAsync(
-                existing => existing.Key == section.Key,
-                cancellationToken))
-            {
-                db.DashboardSections.Add(section);
-            }
-        }
-
-        await db.SaveChangesAsync(cancellationToken);
-
-        foreach (string role in new[] { Roles.Admin, Roles.User, Roles.Provider, Roles.Cashier })
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (await roleManager.RoleExistsAsync(role))
-            {
-                continue;
-            }
-
-            IdentityResult created = await roleManager.CreateAsync(
-                new IdentityRole<Guid>(role) { Id = Guid.CreateVersion7() });
-
-            if (!created.Succeeded)
-            {
-                throw new InvalidOperationException(
-                    $"Could not create role '{role}': {string.Join("; ", created.Errors.Select(e => e.Description))}");
-            }
-        }
-
         string? adminEmail = configuration["Seed:AdminEmail"];
         string? adminPassword = configuration["Seed:AdminPassword"];
 
-        if (string.IsNullOrWhiteSpace(adminEmail) || string.IsNullOrWhiteSpace(adminPassword))
+        (string? AdminErrors, bool AdminSeeded) result =
+            await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
+            {
+                foreach (DashboardSection section in DashboardSectionDefaults.Create())
+                {
+                    if (!await db.DashboardSections.AnyAsync(
+                        existing => existing.Key == section.Key,
+                        cancellationToken))
+                    {
+                        db.DashboardSections.Add(section);
+                    }
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+
+                foreach (string role in new[] { Roles.Admin, Roles.User, Roles.Provider, Roles.Cashier })
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (await roleManager.RoleExistsAsync(role))
+                    {
+                        continue;
+                    }
+
+                    IdentityResult created = await roleManager.CreateAsync(
+                        new IdentityRole<Guid>(role) { Id = Guid.CreateVersion7() });
+
+                    if (!created.Succeeded)
+                    {
+                        throw new InvalidOperationException(
+                            $"Could not create role '{role}': {string.Join("; ", created.Errors.Select(e => e.Description))}");
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(adminEmail) ||
+                    string.IsNullOrWhiteSpace(adminPassword) ||
+                    await userManager.FindByEmailAsync(adminEmail) is not null)
+                {
+                    return ((string?)null, false);
+                }
+
+                var admin = new AppUser
+                {
+                    UserName = adminEmail,
+                    Email = adminEmail,
+                    EmailConfirmed = true,
+                    DisplayName = "Administrator"
+                };
+
+                IdentityResult createdAdmin = await userManager.CreateAsync(admin, adminPassword);
+                if (!createdAdmin.Succeeded)
+                {
+                    return (string.Join("; ", createdAdmin.Errors.Select(e => e.Description)), false);
+                }
+
+                await userManager.AddToRolesAsync(admin, [Roles.Admin, Roles.User]);
+                return ((string?)null, true);
+            }, cancellationToken);
+
+        if (result.AdminErrors is not null)
         {
-            return;
+            logger.LogError("Could not seed the admin user: {Errors}", result.AdminErrors);
         }
-
-        if (await userManager.FindByEmailAsync(adminEmail) is not null)
+        else if (result.AdminSeeded)
         {
-            return;
+            logger.LogInformation("Seeded the configured admin account.");
         }
-
-        var admin = new AppUser
-        {
-            UserName = adminEmail,
-            Email = adminEmail,
-            EmailConfirmed = true,
-            DisplayName = "Administrator"
-        };
-
-        IdentityResult result = await userManager.CreateAsync(admin, adminPassword);
-        if (!result.Succeeded)
-        {
-            logger.LogError(
-                "Could not seed the admin user: {Errors}",
-                string.Join("; ", result.Errors.Select(e => e.Description)));
-            return;
-        }
-
-        await userManager.AddToRolesAsync(admin, [Roles.Admin, Roles.User]);
-        logger.LogInformation("Seeded the configured admin account.");
     }
 }

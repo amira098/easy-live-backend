@@ -194,32 +194,40 @@ if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"
 }
 
 app.UseCors();
-app.UseAuthentication();
-app.UseMiddleware<PasswordChangeRequiredMiddleware>();
-app.UseRateLimiter();
-app.UseAuthorization();
-
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+app.UseAuthentication();
+app.UseMiddleware<PasswordChangeRequiredMiddleware>();
+app.UseRateLimiter();
+app.UseAuthorization();
 
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = _ => false,
     ResponseWriter = WriteSafeHealthStatusAsync
-}).AllowAnonymous();
+}).AllowAnonymous()
+  .WithName("HealthLive")
+  .WithSummary("Check process liveness")
+  .WithDescription("Returns a generic liveness status and performs no database check.");
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("ready"),
     ResponseWriter = WriteSafeHealthStatusAsync
-}).AllowAnonymous();
+}).AllowAnonymous()
+  .WithName("HealthReady")
+  .WithSummary("Check application readiness")
+  .WithDescription("Checks database readiness and returns a generic status.");
 app.MapHealthChecks("/health", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("ready"),
     ResponseWriter = WriteSafeHealthStatusAsync
-}).AllowAnonymous();
+}).AllowAnonymous()
+  .WithName("Health")
+  .WithSummary("Check application readiness")
+  .WithDescription("Alias readiness endpoint that checks database readiness.");
 app.MapEndpoints();
 
 await app.InitializeDatabaseAsync();

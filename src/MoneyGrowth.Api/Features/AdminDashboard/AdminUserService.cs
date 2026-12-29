@@ -129,66 +129,64 @@ public sealed class AdminUserService(
             throw new ConflictException("An administrator cannot disable their own account.");
         }
 
-        await using var transaction =
-            await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
-        if (user is null)
+        await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
         {
-            throw new NotFoundException("The user was not found.");
-        }
+            AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
+            if (user is null)
+            {
+                throw new NotFoundException("The user was not found.");
+            }
 
-        if (!user.IsActive)
-        {
-            await transaction.CommitAsync(ct);
-            return;
-        }
+            if (!user.IsActive)
+            {
+                return;
+            }
 
-        if (await userManager.IsInRoleAsync(user, Roles.Admin) &&
-            await CountActiveAdminsAsync(ct) <= 1)
-        {
-            throw new ConflictException("The last active administrator cannot be disabled.");
-        }
+            if (await userManager.IsInRoleAsync(user, Roles.Admin) &&
+                await CountActiveAdminsAsync(ct) <= 1)
+            {
+                throw new ConflictException("The last active administrator cannot be disabled.");
+            }
 
-        user.IsActive = false;
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        await db.RefreshTokens
-            .Where(token => token.UserId == user.Id && token.RevokedAt == null)
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(token => token.RevokedAt, (DateTimeOffset?)now),
-                ct);
-        db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-            adminUserId,
-            "UserDisabled",
-            nameof(AppUser),
-            user.Id,
-            new { UserId = user.Id, ReasonProvided = !string.IsNullOrWhiteSpace(request.Reason) }));
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+            user.IsActive = false;
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            await db.RefreshTokens
+                .Where(token => token.UserId == user.Id && token.RevokedAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(token => token.RevokedAt, (DateTimeOffset?)now),
+                    ct);
+            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                adminUserId,
+                "UserDisabled",
+                nameof(AppUser),
+                user.Id,
+                new { UserId = user.Id, ReasonProvided = !string.IsNullOrWhiteSpace(request.Reason) }));
+            await db.SaveChangesAsync(ct);
+        }, ct, IsolationLevel.Serializable);
     }
 
     public async Task EnableAsync(Guid adminUserId, Guid userId, CancellationToken ct)
     {
-        await using var transaction =
-            await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
-        if (user is null)
+        await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
         {
-            throw new NotFoundException("The user was not found.");
-        }
+            AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
+            if (user is null)
+            {
+                throw new NotFoundException("The user was not found.");
+            }
 
-        if (!user.IsActive)
-        {
-            user.IsActive = true;
-            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-                adminUserId,
-                "UserEnabled",
-                nameof(AppUser),
-                user.Id,
-                new { UserId = user.Id }));
-            await db.SaveChangesAsync(ct);
-        }
-
-        await transaction.CommitAsync(ct);
+            if (!user.IsActive)
+            {
+                user.IsActive = true;
+                db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                    adminUserId,
+                    "UserEnabled",
+                    nameof(AppUser),
+                    user.Id,
+                    new { UserId = user.Id }));
+                await db.SaveChangesAsync(ct);
+            }
+        }, ct, IsolationLevel.Serializable);
     }
 
     public async Task<IReadOnlyList<string>> SetRolesAsync(
@@ -213,69 +211,69 @@ public sealed class AdminUserService(
         string[] canonicalRoles = AssignableRoles
             .Where(allowed => requestedRoles.Contains(allowed, StringComparer.OrdinalIgnoreCase))
             .ToArray();
-        await using var transaction =
-            await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
-        if (user is null)
+        return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
         {
-            throw new NotFoundException("The user was not found.");
-        }
-
-        IList<string> existingRoles = await userManager.GetRolesAsync(user);
-        bool wasAdmin = existingRoles.Contains(Roles.Admin, StringComparer.OrdinalIgnoreCase);
-        bool willBeAdmin = canonicalRoles.Contains(Roles.Admin, StringComparer.OrdinalIgnoreCase);
-        if (user.IsActive && wasAdmin && !willBeAdmin && await CountActiveAdminsAsync(ct) <= 1)
-        {
-            throw new ConflictException("The last active administrator role cannot be removed.");
-        }
-
-        string[] rolesToRemove = existingRoles
-            .Where(existing =>
-                AssignableRoles.Contains(existing, StringComparer.OrdinalIgnoreCase) &&
-                !canonicalRoles.Contains(existing, StringComparer.OrdinalIgnoreCase))
-            .ToArray();
-        string[] rolesToAdd = canonicalRoles
-            .Where(requested => !existingRoles.Contains(requested, StringComparer.OrdinalIgnoreCase))
-            .ToArray();
-
-        if (rolesToRemove.Length > 0)
-        {
-            IdentityResult removed = await userManager.RemoveFromRolesAsync(user, rolesToRemove);
-            EnsureIdentitySuccess(removed);
-        }
-
-        if (rolesToAdd.Length > 0)
-        {
-            IdentityResult added = await userManager.AddToRolesAsync(user, rolesToAdd);
-            EnsureIdentitySuccess(added);
-        }
-
-        if (rolesToRemove.Length > 0 || rolesToAdd.Length > 0)
-        {
-            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-                adminUserId,
-                "UserRolesChanged",
-                nameof(AppUser),
-                user.Id,
-                new
+                AppUser? user = await db.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId, ct);
+                if (user is null)
                 {
-                    UserId = user.Id,
-                    PreviousRoles = existingRoles.Order(StringComparer.Ordinal),
-                    NewRoles = existingRoles
-                        .Where(existing => !rolesToRemove.Contains(existing, StringComparer.OrdinalIgnoreCase))
-                        .Concat(rolesToAdd)
-                        .Order(StringComparer.Ordinal)
-                }));
-            await db.SaveChangesAsync(ct);
-        }
+                    throw new NotFoundException("The user was not found.");
+                }
 
-        await transaction.CommitAsync(ct);
-        return existingRoles
-            .Where(existing => !rolesToRemove.Contains(existing, StringComparer.OrdinalIgnoreCase))
-            .Concat(rolesToAdd)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+                IList<string> existingRoles = await userManager.GetRolesAsync(user);
+                bool wasAdmin = existingRoles.Contains(Roles.Admin, StringComparer.OrdinalIgnoreCase);
+                bool willBeAdmin = canonicalRoles.Contains(Roles.Admin, StringComparer.OrdinalIgnoreCase);
+                if (user.IsActive && wasAdmin && !willBeAdmin && await CountActiveAdminsAsync(ct) <= 1)
+                {
+                    throw new ConflictException("The last active administrator role cannot be removed.");
+                }
+
+                string[] rolesToRemove = existingRoles
+                    .Where(existing =>
+                        AssignableRoles.Contains(existing, StringComparer.OrdinalIgnoreCase) &&
+                        !canonicalRoles.Contains(existing, StringComparer.OrdinalIgnoreCase))
+                    .ToArray();
+                string[] rolesToAdd = canonicalRoles
+                    .Where(requested => !existingRoles.Contains(requested, StringComparer.OrdinalIgnoreCase))
+                    .ToArray();
+
+                if (rolesToRemove.Length > 0)
+                {
+                    IdentityResult removed = await userManager.RemoveFromRolesAsync(user, rolesToRemove);
+                    EnsureIdentitySuccess(removed);
+                }
+
+                if (rolesToAdd.Length > 0)
+                {
+                    IdentityResult added = await userManager.AddToRolesAsync(user, rolesToAdd);
+                    EnsureIdentitySuccess(added);
+                }
+
+                if (rolesToRemove.Length > 0 || rolesToAdd.Length > 0)
+                {
+                    db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                        adminUserId,
+                        "UserRolesChanged",
+                        nameof(AppUser),
+                        user.Id,
+                        new
+                        {
+                            UserId = user.Id,
+                            PreviousRoles = existingRoles.Order(StringComparer.Ordinal),
+                            NewRoles = existingRoles
+                                .Where(existing => !rolesToRemove.Contains(existing, StringComparer.OrdinalIgnoreCase))
+                                .Concat(rolesToAdd)
+                                .Order(StringComparer.Ordinal)
+                        }));
+                    await db.SaveChangesAsync(ct);
+                }
+
+                return existingRoles
+                    .Where(existing => !rolesToRemove.Contains(existing, StringComparer.OrdinalIgnoreCase))
+                    .Concat(rolesToAdd)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+        }, ct, IsolationLevel.Serializable);
     }
 
     public async Task<ResetUserPasswordResponse> ResetPasswordAsync(
@@ -285,53 +283,53 @@ public sealed class AdminUserService(
     {
         try
         {
-            await using var transaction =
-                await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            AppUser? user = await db.Users.FirstOrDefaultAsync(
-                candidate => candidate.Id == userId,
-                ct);
-            if (user is null)
+            return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                throw new NotFoundException("The user was not found.");
-            }
-
-            string temporaryPassword = TemporaryPasswordGenerator.Generate();
-            string resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
-            IdentityResult reset = await userManager.ResetPasswordAsync(
-                user,
-                resetToken,
-                temporaryPassword);
-            if (!reset.Succeeded)
-            {
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Password reset failed",
-                    "The temporary password could not be assigned.");
-            }
-
-            user.MustChangePassword = true;
-            await db.SaveChangesAsync(ct);
-            await db.RefreshTokens
-                .Where(token => token.UserId == user.Id && token.RevokedAt == null)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(
-                        token => token.RevokedAt,
-                        (DateTimeOffset?)timeProvider.GetUtcNow()),
+                AppUser? user = await db.Users.FirstOrDefaultAsync(
+                    candidate => candidate.Id == userId,
                     ct);
-            db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
-                adminUserId,
-                "UserPasswordReset",
-                nameof(AppUser),
-                user.Id,
-                new
+                if (user is null)
                 {
-                    UserId = user.Id,
-                    MustChangePassword = true,
-                    TemporaryPasswordGenerated = true
-                }));
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return new ResetUserPasswordResponse(temporaryPassword);
+                    throw new NotFoundException("The user was not found.");
+                }
+
+                string temporaryPassword = TemporaryPasswordGenerator.Generate();
+                string resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
+                IdentityResult reset = await userManager.ResetPasswordAsync(
+                    user,
+                    resetToken,
+                    temporaryPassword);
+                if (!reset.Succeeded)
+                {
+                    throw new AppException(
+                        StatusCodes.Status400BadRequest,
+                        "Password reset failed",
+                        "The temporary password could not be assigned.");
+                }
+
+                user.MustChangePassword = true;
+                await db.SaveChangesAsync(ct);
+                await db.RefreshTokens
+                    .Where(token => token.UserId == user.Id && token.RevokedAt == null)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(
+                            token => token.RevokedAt,
+                            (DateTimeOffset?)timeProvider.GetUtcNow()),
+                        ct);
+                db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
+                    adminUserId,
+                    "UserPasswordReset",
+                    nameof(AppUser),
+                    user.Id,
+                    new
+                    {
+                        UserId = user.Id,
+                        MustChangePassword = true,
+                        TemporaryPasswordGenerated = true
+                    }));
+                await db.SaveChangesAsync(ct);
+                return new ResetUserPasswordResponse(temporaryPassword);
+            }, ct, IsolationLevel.Serializable);
         }
         catch (Exception exception) when (
             DatabaseExceptionClassifier.IsTransientOrConflict(exception))

@@ -57,6 +57,9 @@ public sealed class PublicCatalogItemEndpoints : IEndpoint
             return Results.Ok(response);
         })
             .WithTags("Catalog")
+            .WithName("GetPublicProviderCatalogItems")
+            .WithSummary("List active items for an active provider")
+            .WithDescription("Returns a paged catalog and supports item-type and text search filters.")
             .Produces<PagedResult<CatalogItemResponse>>();
     }
 

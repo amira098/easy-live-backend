@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Common.Endpoints;
 using MoneyGrowth.Api.Common.Errors;
@@ -36,7 +35,12 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
                 .ToListAsync(ct);
 
             return Results.Ok(items);
-        });
+        })
+            .WithName("GetOwnedProviderCatalogItems")
+            .WithSummary("List items owned by the authenticated provider")
+            .WithDescription("Returns all catalog items belonging to the provider resolved from the authenticated account.")
+            .Produces<IReadOnlyList<CatalogItemResponse>>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapPost("/", async (
             CatalogItemUpsertRequest request,
@@ -67,7 +71,13 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
 
             return Results.Created($"/api/provider/items/{item.Id}", ToResponse(item));
         })
-            .WithValidation<CatalogItemUpsertRequest>();
+            .WithValidation<CatalogItemUpsertRequest>()
+            .WithName("CreateProviderCatalogItem")
+            .WithSummary("Create a provider catalog item")
+            .WithDescription("Creates an item owned by the authenticated provider.")
+            .Produces<CatalogItemResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapPut("/{id:guid}", async (
             Guid id,
@@ -107,7 +117,13 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
 
             return Results.Ok(ToResponse(item));
         })
-            .WithValidation<CatalogItemUpsertRequest>();
+            .WithValidation<CatalogItemUpsertRequest>()
+            .WithName("UpdateProviderCatalogItem")
+            .WithSummary("Update a provider catalog item")
+            .WithDescription("Updates an item only when it belongs to the authenticated provider.")
+            .Produces<CatalogItemResponse>()
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapPatch("/{id:guid}/activate", async (
             Guid id,
@@ -137,7 +153,13 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
             item.IsActive = true;
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToResponse(item));
-        });
+        })
+            .WithName("ActivateProviderCatalogItem")
+            .WithSummary("Activate a provider catalog item")
+            .WithDescription("Activates an item only when it belongs to the authenticated provider.")
+            .Produces<CatalogItemResponse>()
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapPatch("/{id:guid}/deactivate", async (
             Guid id,
@@ -167,7 +189,13 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
             item.IsActive = false;
             await db.SaveChangesAsync(ct);
             return Results.Ok(ToResponse(item));
-        });
+        })
+            .WithName("DeactivateProviderCatalogItem")
+            .WithSummary("Deactivate a provider catalog item")
+            .WithDescription("Deactivates an item only when it belongs to the authenticated provider.")
+            .Produces<CatalogItemResponse>()
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapPost("/bulk-prices", async (
             BulkCatalogPriceUpdateRequest request,
@@ -175,50 +203,56 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
             AppDbContext db,
             CancellationToken ct) =>
         {
-            Provider? provider = await GetOwnedProviderAsync(currentUser, db, ct);
-            if (provider is null)
+            return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                return Results.NotFound();
-            }
+                Provider? provider = await GetOwnedProviderAsync(currentUser, db, ct);
+                if (provider is null)
+                {
+                    return Results.NotFound();
+                }
 
-            await using IDbContextTransaction transaction =
-                await db.Database.BeginTransactionAsync(ct);
+                Guid[] ids = request.Items.Select(update => update.ItemId).Distinct().ToArray();
+                Dictionary<Guid, CatalogItem> items = await db.CatalogItems
+                    .Where(item => ids.Contains(item.Id))
+                    .ToDictionaryAsync(item => item.Id, ct);
 
-            Guid[] ids = request.Items.Select(update => update.ItemId).Distinct().ToArray();
-            Dictionary<Guid, CatalogItem> items = await db.CatalogItems
-                .Where(item => ids.Contains(item.Id))
-                .ToDictionaryAsync(item => item.Id, ct);
+                if (items.Count != ids.Length)
+                {
+                    throw new AppException(
+                        StatusCodes.Status400BadRequest,
+                        "Invalid catalog items",
+                        "One or more catalog items do not exist.");
+                }
 
-            if (items.Count != ids.Length)
-            {
-                throw new AppException(
-                    StatusCodes.Status400BadRequest,
-                    "Invalid catalog items",
-                    "One or more catalog items do not exist.");
-            }
+                CatalogItem[] foreignItems = items.Values
+                    .Where(item => item.ProviderId != provider.Id)
+                    .ToArray();
+                if (foreignItems.Length > 0)
+                {
+                    throw new AppException(
+                        StatusCodes.Status403Forbidden,
+                        "Forbidden",
+                        "One or more catalog items belong to another provider.");
+                }
 
-            CatalogItem[] foreignItems = items.Values
-                .Where(item => item.ProviderId != provider.Id)
-                .ToArray();
-            if (foreignItems.Length > 0)
-            {
-                throw new AppException(
-                    StatusCodes.Status403Forbidden,
-                    "Forbidden",
-                    "One or more catalog items belong to another provider.");
-            }
+                foreach (CatalogItemPriceUpdate update in request.Items)
+                {
+                    items[update.ItemId].Price = update.Price;
+                }
 
-            foreach (CatalogItemPriceUpdate update in request.Items)
-            {
-                items[update.ItemId].Price = update.Price;
-            }
+                await db.SaveChangesAsync(ct);
 
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-
-            return Results.Ok(request.Items);
+                return Results.Ok(request.Items);
+            }, ct);
         })
-            .WithValidation<BulkCatalogPriceUpdateRequest>();
+            .WithValidation<BulkCatalogPriceUpdateRequest>()
+            .WithName("BulkUpdateProviderCatalogPrices")
+            .WithSummary("Update multiple provider catalog prices")
+            .WithDescription("Updates prices atomically after validating every item belongs to the authenticated provider.")
+            .Produces<IReadOnlyList<CatalogItemPriceUpdate>>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         providerItems.MapDelete("/{id:guid}", async (
             Guid id,
@@ -248,7 +282,13 @@ public sealed class ProviderCatalogItemEndpoints : IEndpoint
             item.IsActive = false;
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
-        });
+        })
+            .WithName("DeleteProviderCatalogItem")
+            .WithSummary("Soft-delete a provider catalog item")
+            .WithDescription("Sets IsActive to false for an item owned by the authenticated provider.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
     private static async Task<Provider?> GetOwnedProviderAsync(

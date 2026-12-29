@@ -40,6 +40,7 @@ public sealed class RedemptionEndpoints : IEndpoint
         })
             .WithName("GetRedemptionQrStatus")
             .WithSummary("Get the status of the current user's QR token")
+            .WithDescription("Reports Active, Used, Cancelled, Locked, or Expired state for an owned token.")
             .Produces<RedemptionTokenStatusResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -77,6 +78,7 @@ public sealed class RedemptionEndpoints : IEndpoint
             .WithValidation<RedemptionQuoteRequest>()
             .WithName("QuoteRedemption")
             .WithSummary("Preview item deductions without writing data")
+            .WithDescription("Calculates eligible balances and deduction allocations without completing the redemption.")
             .Produces<RedemptionQuoteResponse>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status403Forbidden);

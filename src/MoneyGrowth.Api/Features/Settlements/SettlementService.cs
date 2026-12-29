@@ -2,7 +2,6 @@ using System.Data;
 using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MoneyGrowth.Api.Common.Csv;
 using MoneyGrowth.Api.Common.DatabaseCommands;
 using MoneyGrowth.Api.Common.Errors;
@@ -31,17 +30,13 @@ public sealed class SettlementService(
         UtcPeriod period = CairoPeriodResolver.ResolveInclusiveDates(
             request.PeriodStart,
             request.PeriodEnd);
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
 
         for (int attempt = 0; attempt < MaximumConcurrencyAttempts; attempt++)
         {
             try
             {
-                return await strategy.ExecuteAsync(async () =>
+                return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
-                    db.ChangeTracker.Clear();
-                    await using IDbContextTransaction transaction =
-                        await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                     await SqlServerApplicationLock.AcquireAsync(db, request.ProviderId, ct);
 
                     Provider? provider = await db.Providers.AsNoTracking()
@@ -176,9 +171,8 @@ public sealed class SettlementService(
                         settlement.Id,
                         Snapshot(settlement, provider.Name)));
                     await db.SaveChangesAsync(ct);
-                    await transaction.CommitAsync(ct);
                     return SettlementResponseMapper.Map(settlement, provider.Name);
-                });
+                }, ct, IsolationLevel.Serializable);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -338,14 +332,10 @@ public sealed class SettlementService(
 
     public async Task DeleteDraftAsync(Guid adminUserId, Guid settlementId, CancellationToken ct)
     {
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
         try
         {
-            await strategy.ExecuteAsync(async () =>
+            await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                db.ChangeTracker.Clear();
-                await using IDbContextTransaction transaction =
-                    await db.Database.BeginTransactionAsync(ct);
                 Settlement? settlement = await SettlementDetailsQuery(tracking: true)
                     .FirstOrDefaultAsync(item => item.Id == settlementId && !item.IsDeleted, ct);
                 if (settlement is null)
@@ -370,8 +360,7 @@ public sealed class SettlementService(
                     settlement.Id,
                     snapshot));
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-            });
+            }, ct);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -418,15 +407,11 @@ public sealed class SettlementService(
         Func<Settlement, DateTimeOffset, Notification?> update,
         CancellationToken ct)
     {
-        IExecutionStrategy strategy = db.Database.CreateExecutionStrategy();
-        Guid? notificationId = null;
         try
         {
-            SettlementResponse response = await strategy.ExecuteAsync(async () =>
+            (SettlementResponse Response, Guid? NotificationId) outcome =
+                await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
             {
-                db.ChangeTracker.Clear();
-                await using IDbContextTransaction transaction =
-                    await db.Database.BeginTransactionAsync(ct);
                 Settlement? settlement = await SettlementDetailsQuery(tracking: true)
                     .FirstOrDefaultAsync(item => item.Id == settlementId && !item.IsDeleted, ct);
                 if (settlement is null)
@@ -447,17 +432,15 @@ public sealed class SettlementService(
                     settlement.Id,
                     Snapshot(settlement)));
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-                notificationId = notification?.Id;
-                return SettlementResponseMapper.Map(settlement);
-            });
+                return (SettlementResponseMapper.Map(settlement), notification?.Id);
+            }, ct);
 
-            if (notificationId is { } createdId)
+            if (outcome.NotificationId is { } createdId)
             {
                 await notificationDelivery.DeliverAsync(createdId, ct);
             }
 
-            return response;
+            return outcome.Response;
         }
         catch (DbUpdateConcurrencyException)
         {

@@ -16,7 +16,11 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<RegisterRequest>()
+            .WithName("Register")
+            .WithSummary("Register a new user account")
+            .WithDescription("Creates a user account and, when email confirmation is enabled, starts the confirmation flow.")
             .Produces<AuthResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
         group.MapPost("/login", async (LoginRequest request, AuthService auth, CancellationToken ct) =>
@@ -24,7 +28,11 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<LoginRequest>()
+            .WithName("Login")
+            .WithSummary("Authenticate an account")
+            .WithDescription("Returns an access-token and refresh-token pair for valid credentials.")
             .Produces<AuthResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden);
 
@@ -46,8 +54,14 @@ public sealed class AuthEndpoints : IEndpoint
         })
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<ChangePasswordRequest>()
+            .WithName("ChangePassword")
+            .WithSummary("Change the authenticated user's password")
+            .WithDescription("Clears MustChangePassword and rotates authentication by revoking refresh tokens and returning a new token pair.")
             .Produces<AuthResponse>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         group.MapPost("/confirm-email", async (
@@ -61,6 +75,9 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<ConfirmEmailRequest>()
+            .WithName("ConfirmEmail")
+            .WithSummary("Confirm an account email address")
+            .WithDescription("Consumes the email-confirmation token for the supplied user.")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict)
@@ -77,7 +94,11 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<ResendConfirmationRequest>()
+            .WithName("ResendEmailConfirmation")
+            .WithSummary("Resend an email-confirmation message")
+            .WithDescription("The response is intentionally non-disclosing for account lookup results.")
             .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         group.MapPost("/forgot-password", async (
@@ -91,7 +112,11 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<ForgotPasswordRequest>()
+            .WithName("ForgotPassword")
+            .WithSummary("Request a password-reset message")
+            .WithDescription("Returns a generic success response and may send a reset message when password reset is enabled.")
             .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         group.MapPost("/reset-password", async (
@@ -105,6 +130,9 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<ResetPasswordRequest>()
+            .WithName("ResetPassword")
+            .WithSummary("Reset a password using an email-reset token")
+            .WithDescription("Consumes the reset token and revokes existing authentication state when accepted.")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict)
@@ -115,7 +143,11 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<RefreshRequest>()
+            .WithName("RefreshAuth")
+            .WithSummary("Rotate a refresh token and issue a new token pair")
+            .WithDescription("The supplied refresh token is single-use; reuse revokes the user's refresh-token sessions.")
             .Produces<AuthResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized);
 
         group.MapPost("/logout", async (LogoutRequest request, AuthService auth, CancellationToken ct) =>
@@ -126,7 +158,12 @@ public sealed class AuthEndpoints : IEndpoint
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicies.Auth)
             .WithValidation<LogoutRequest>()
-            .Produces(StatusCodes.Status204NoContent);
+            .WithName("Logout")
+            .WithSummary("Revoke the supplied refresh token")
+            .WithDescription("Revokes only the refresh token submitted in the request.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
 
         group.MapGet("/me", async (ICurrentUser currentUser, AuthService auth) =>
             {
@@ -138,6 +175,9 @@ public sealed class AuthEndpoints : IEndpoint
                 UserResponse? user = await auth.GetUserAsync(userId);
                 return user is null ? Results.Unauthorized() : Results.Ok(user);
             })
+            .WithName("GetCurrentUser")
+            .WithSummary("Get the authenticated user's profile")
+            .WithDescription("Includes identity, roles, and whether a password change is required.")
             .Produces<UserResponse>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
     }

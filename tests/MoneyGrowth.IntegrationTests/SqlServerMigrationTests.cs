@@ -67,7 +67,9 @@ public sealed class SqlServerMigrationTests
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer(database.ConnectionString)
+            .UseSqlServer(
+                database.ConnectionString,
+                sqlServer => sqlServer.EnableRetryOnFailure())
             .Options;
         await using var db = new AppDbContext(options);
         await db.Database.MigrateAsync();
@@ -87,7 +89,9 @@ public sealed class SqlServerMigrationTests
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer(database.ConnectionString)
+            .UseSqlServer(
+                database.ConnectionString,
+                sqlServer => sqlServer.EnableRetryOnFailure())
             .Options;
         await using var db = new AppDbContext(options);
         IMigrator migrator = db.GetService<IMigrator>();

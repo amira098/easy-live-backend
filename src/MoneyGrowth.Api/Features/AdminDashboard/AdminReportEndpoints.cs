@@ -37,6 +37,7 @@ public sealed class AdminReportEndpoints : IEndpoint
         })
             .WithName("GetAdminSalesReport")
             .WithSummary("Sales grouped by plan group, plan, category, and Cairo day")
+            .WithDescription("Returns JSON or CSV; JSON totals cover the complete filtered result.")
             .Produces<AdminReportPage<SalesReportRow>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");
@@ -63,6 +64,7 @@ public sealed class AdminReportEndpoints : IEndpoint
         })
             .WithName("GetAdminRedemptionsReport")
             .WithSummary("Redemptions grouped by provider, branch, category, cashier, and Cairo day")
+            .WithDescription("Returns JSON or CSV and can include or exclude reversed redemptions.")
             .Produces<AdminReportPage<RedemptionReportRow>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");
@@ -89,6 +91,7 @@ public sealed class AdminReportEndpoints : IEndpoint
         })
             .WithName("GetAdminBalancesReport")
             .WithSummary("Current outstanding balances by user and card")
+            .WithDescription("Returns JSON or CSV and supports kind, category, minimum amount, and date filters.")
             .Produces<AdminReportPage<BalanceReportRow>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");
@@ -115,6 +118,7 @@ public sealed class AdminReportEndpoints : IEndpoint
         })
             .WithName("GetAdminExpiringCardsReport")
             .WithSummary("Active cards with remaining balances expiring soon")
+            .WithDescription("Uses an inclusive Cairo date range or a 1-to-365-day window for JSON or CSV export.")
             .Produces<AdminReportPage<ExpiringCardReportRow>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");
@@ -141,6 +145,7 @@ public sealed class AdminReportEndpoints : IEndpoint
         })
             .WithName("GetAdminSettlementsSummaryReport")
             .WithSummary("Settlement totals by provider and status")
+            .WithDescription("Summarizes settlements whose periods overlap the selected Cairo range.")
             .Produces<AdminReportPage<SettlementSummaryReportRow>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status200OK, contentType: "text/csv");

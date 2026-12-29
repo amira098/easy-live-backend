@@ -29,6 +29,7 @@ public sealed class AdminUserEndpoints : IEndpoint
                 ct)))
             .WithName("GetAdminUsers")
             .WithSummary("Search and page users by role and active state")
+            .WithDescription("Uses optional text, role, activity, and pagination filters.")
             .Produces<Common.Pagination.PagedResult<AdminUserResponse>>();
 
         users.MapGet("/{id:guid}", async (
@@ -38,6 +39,7 @@ public sealed class AdminUserEndpoints : IEndpoint
             Results.Ok(await service.GetUserAsync(id, ct)))
             .WithName("GetAdminUser")
             .WithSummary("Get a user's profile, card summary, and recent redemptions")
+            .WithDescription("Returns profile and usage summaries without password or refresh-token credentials.")
             .Produces<AdminUserDetailsResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -58,6 +60,7 @@ public sealed class AdminUserEndpoints : IEndpoint
             .WithValidation<DisableUserRequest>()
             .WithName("DisableAdminManagedUser")
             .WithSummary("Disable a user, revoke refresh tokens, and immediately invalidate access tokens")
+            .WithDescription("Rejects self-disable and disabling the final active administrator.")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
@@ -76,6 +79,7 @@ public sealed class AdminUserEndpoints : IEndpoint
         })
             .WithName("EnableAdminManagedUser")
             .WithSummary("Enable a previously disabled user")
+            .WithDescription("Re-enables an account after an administrator-managed disable.")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -93,6 +97,7 @@ public sealed class AdminUserEndpoints : IEndpoint
             .WithValidation<SetUserRolesRequest>()
             .WithName("SetAdminManagedUserRoles")
             .WithSummary("Set User and Admin roles; Provider and Cashier remain managed by feature workflows")
+            .WithDescription("Only User and Admin roles can be assigned by this endpoint.")
             .Produces<IReadOnlyList<string>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict);
@@ -108,6 +113,7 @@ public sealed class AdminUserEndpoints : IEndpoint
                 ct)))
             .WithName("ResetAdminManagedUserPassword")
             .WithSummary("Generate a one-time temporary password and force a password change")
+            .WithDescription("Marks MustChangePassword and returns the temporary password once.")
             .Produces<ResetUserPasswordResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
@@ -122,6 +128,7 @@ public sealed class AdminUserEndpoints : IEndpoint
             Results.Ok(await service.GetLedgerAsync(id, page, pageSize, ct)))
             .WithName("GetAdminUserLedger")
             .WithSummary("Get a user's wallet ledger with pagination")
+            .WithDescription("Returns wallet ledger entries owned by the selected user.")
             .Produces<AdminUserLedgerResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
     }

@@ -56,25 +56,16 @@ public sealed class CardExpiryJob(
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             DateTimeOffset now = timeProvider.GetUtcNow();
-            int markedCount;
-            int notificationCount;
-
-            await using (IDbContextTransaction transaction =
-                await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
-            {
+            (int markedCount, int notificationCount) =
+                await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
+                {
                 if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
                 {
-                    (markedCount, notificationCount) =
-                        await ProcessSqliteBatchAsync(db, now, ct);
-                }
-                else
-                {
-                    (markedCount, notificationCount) =
-                        await ProcessSqlServerBatchAsync(db, now, ct);
+                    return await ProcessSqliteBatchAsync(db, now, ct);
                 }
 
-                await transaction.CommitAsync(ct);
-            }
+                return await ProcessSqlServerBatchAsync(db, now, ct);
+            }, ct, IsolationLevel.ReadCommitted);
 
             logger.LogInformation(
                 "Card expiry job marked {MarkedCount} cards and created {NotificationCount} notifications.",

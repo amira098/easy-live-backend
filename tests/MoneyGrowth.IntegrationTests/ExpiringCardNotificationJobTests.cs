@@ -11,6 +11,70 @@ namespace MoneyGrowth.IntegrationTests;
 
 public sealed class ExpiringCardNotificationJobTests
 {
+    [SqlServerFact]
+    public async Task CardExpiryJob_RunsWithRetryingStrategyAndCreatesOneExpiryNotification()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        Guid cardId = Guid.CreateVersion7();
+        Guid userId;
+
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            UserManager<AppUser> users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            string email = $"sql-expiry-{Guid.NewGuid():N}@example.com";
+            var user = new AppUser { Email = email, UserName = email, EmailConfirmed = true };
+            IdentityResult created = await users.CreateAsync(user, "UserPass1");
+            Assert.True(created.Succeeded, string.Join("; ", created.Errors.Select(error => error.Description)));
+            userId = user.Id;
+
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            db.UserCards.Add(new UserCard
+            {
+                Id = cardId,
+                UserId = userId,
+                CardPlanId = Guid.CreateVersion7(),
+                CardPlanGroupId = Guid.CreateVersion7(),
+                PurchasedAt = now.AddDays(-30),
+                ActivatedAt = now.AddDays(-30),
+                ExpiresAt = now.AddMinutes(-5),
+                Status = UserCardStatus.Active,
+                PricePaid = 10m,
+                PlanName = "SQL expiry test card",
+                GroupName = "SQL expiry tests",
+                EntitlementsSnapshot = "[]",
+                CreatedAt = now.AddDays(-30)
+            });
+            db.UserCardBalances.Add(new UserCardBalance
+            {
+                UserCardId = cardId,
+                Kind = CardPlanEntitlementKind.GoodsCredit,
+                InitialAmount = 10m,
+                RemainingAmount = 10m,
+                RowVersion = [1],
+                CreatedAt = now.AddDays(-30)
+            });
+            await db.SaveChangesAsync();
+            Assert.True(db.Database.CreateExecutionStrategy().RetriesOnFailure);
+        }
+
+        CardExpiryJob job = factory.Services.GetRequiredService<CardExpiryJob>();
+        Assert.Equal(1, await job.ProcessBatchAsync());
+
+        using IServiceScope verifyScope = factory.Services.CreateScope();
+        AppDbContext verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(
+            UserCardStatus.Expired,
+            await verifyDb.UserCards
+                .Where(card => card.Id == cardId)
+                .Select(card => card.Status)
+                .SingleAsync());
+        Assert.Equal(1, await verifyDb.Notifications.CountAsync(notification =>
+            notification.UserId == userId &&
+            notification.Type == NotificationType.CardExpired));
+    }
+
     [Fact]
     public async Task CardExpiryJob_MarksOnlyPastExpiryActiveCardsAndIsIdempotent()
     {

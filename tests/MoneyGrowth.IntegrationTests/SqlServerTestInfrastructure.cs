@@ -82,7 +82,9 @@ public sealed class SqlServerApiFactory(string connectionString)
         });
         builder.ConfigureTestServices(services =>
         {
-            services.AddAppDbContext(options => options.UseSqlServer(connectionString));
+            services.AddAppDbContext(options => options.UseSqlServer(
+                connectionString,
+                sqlServer => sqlServer.EnableRetryOnFailure()));
         });
     }
 
