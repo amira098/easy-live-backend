@@ -14,6 +14,10 @@ public static class RateLimitPolicies
     public const string Cashier = "cashier";
     /// <summary>Per-admin limits for the dashboard and reports: strict for CSV exports, higher for JSON views.</summary>
     public const string AdminReports = "admin-reports";
+    /// <summary>Staff account creation, counted per administrator.</summary>
+    public const string AdminStaffAccounts = "admin-staff-accounts";
+    /// <summary>Staff account creation, counted per provider (each provider has one owner account).</summary>
+    public const string ProviderStaffAccounts = "provider-staff-accounts";
 }
 
 public sealed class RateLimitingSettings
@@ -55,6 +59,18 @@ public sealed class RateLimitingSettings
 
     [Range(1, int.MaxValue)]
     public int ReportExportWindowSeconds { get; set; } = 60;
+
+    [Range(1, int.MaxValue)]
+    public int AdminStaffAccountPermitLimit { get; set; } = 60;
+
+    [Range(1, int.MaxValue)]
+    public int AdminStaffAccountWindowSeconds { get; set; } = 3600;
+
+    [Range(1, int.MaxValue)]
+    public int ProviderStaffAccountPermitLimit { get; set; } = 20;
+
+    [Range(1, int.MaxValue)]
+    public int ProviderStaffAccountWindowSeconds { get; set; } = 3600;
 }
 
 public static class RateLimitingExtensions
@@ -125,6 +141,26 @@ public static class RateLimitingExtensions
                             QueueLimit = 0
                         });
                 });
+
+                options.AddPolicy(RateLimitPolicies.AdminStaffAccounts, context =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        GetAuthenticatedUserKey(context),
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = settings.AdminStaffAccountPermitLimit,
+                            Window = TimeSpan.FromSeconds(settings.AdminStaffAccountWindowSeconds),
+                            QueueLimit = 0
+                        }));
+
+                options.AddPolicy(RateLimitPolicies.ProviderStaffAccounts, context =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        GetAuthenticatedUserKey(context),
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = settings.ProviderStaffAccountPermitLimit,
+                            Window = TimeSpan.FromSeconds(settings.ProviderStaffAccountWindowSeconds),
+                            QueueLimit = 0
+                        }));
 
                 options.OnRejected = async (rejected, _) =>
                 {

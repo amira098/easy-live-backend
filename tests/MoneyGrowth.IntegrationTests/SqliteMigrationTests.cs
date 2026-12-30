@@ -25,6 +25,7 @@ public sealed class SqliteMigrationTests
         Assert.DoesNotContain("CommissionPercent", await GetColumnNamesAsync(db, "Providers"));
         Assert.DoesNotContain("CommissionPercentSnapshot", await GetColumnNamesAsync(db, "Redemptions"));
         Assert.Contains("TotalAmount", await GetColumnNamesAsync(db, "Settlements"));
+        Assert.Contains("DisabledByProviderId", await GetColumnNamesAsync(db, "AspNetUsers"));
         Assert.DoesNotContain("CommissionAmount", await GetColumnNamesAsync(db, "Settlements"));
         Assert.DoesNotContain("NetAmount", await GetColumnNamesAsync(db, "Settlements"));
         Assert.Contains("Amount", await GetColumnNamesAsync(db, "SettlementLines"));

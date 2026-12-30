@@ -24,6 +24,7 @@ public sealed class RedemptionService(
     private const int MaximumConcurrencyAttempts = 3;
     private const string CardExpiredTitle = "Card expired";
     private const string CardExpiredCode = "CardExpired";
+    private const string ActiveCardRequiredCode = "ActiveCardRequired";
 
     public async Task<CreateRedemptionTokenResponse> CreateTokenAsync(Guid userId, CancellationToken ct)
     {
@@ -52,7 +53,8 @@ public sealed class RedemptionService(
                 throw new AppException(
                     StatusCodes.Status400BadRequest,
                     "Active card required",
-                    "An active, unexpired card is required to create a redemption QR token.");
+                    "An active, unexpired card is required to create a redemption QR token.",
+                    await GetNoUsableCardCodeAsync(userId, ct));
             }
 
             var token = new RedemptionToken
@@ -373,6 +375,24 @@ public sealed class RedemptionService(
 
         throw new ConflictException(
             "The redemption conflicted with another update. Please scan a new QR token and try again.");
+    }
+
+    /// <summary>
+    /// Explains why a customer has no usable card. Call it only after finding no unexpired <c>Active</c> card, so a
+    /// card that is still <c>Active</c> here has passed its expiry and is waiting for the expiry job.
+    /// </summary>
+    private async Task<string> GetNoUsableCardCodeAsync(Guid userId, CancellationToken ct)
+    {
+        List<UserCardStatus> statuses = await db.UserCards
+            .AsNoTracking()
+            .Where(card => card.UserId == userId)
+            .Select(card => card.Status)
+            .Distinct()
+            .ToListAsync(ct);
+        return statuses.Count > 0 &&
+            statuses.All(status => status is UserCardStatus.Active or UserCardStatus.Expired)
+                ? CardExpiredCode
+                : ActiveCardRequiredCode;
     }
 
     private static string GetFailureReason(string title, string message)

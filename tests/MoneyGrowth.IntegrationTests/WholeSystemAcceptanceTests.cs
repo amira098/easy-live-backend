@@ -22,6 +22,7 @@ using MoneyGrowth.Api.Features.Catalog;
 using MoneyGrowth.Api.Features.Notifications;
 using MoneyGrowth.Api.Features.Redemptions;
 using MoneyGrowth.Api.Features.Settlements;
+using MoneyGrowth.Api.Features.Staff;
 using MoneyGrowth.Api.Persistence;
 using Xunit.Abstractions;
 
@@ -451,7 +452,7 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
         AssertProblem(
             await fixture.PostAsUserAsync<JsonElement>(user, "/api/redemptions/qr"),
             HttpStatusCode.BadRequest,
-            "Active card required");
+            "Active card required", "CardExpired");
 
         UserCardResponse beforeJob = Assert.Single(
             await fixture.GetAsUserAsync<IReadOnlyList<UserCardResponse>>(user, "/api/cards/my")
@@ -1259,8 +1260,8 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
                 "/api/auth/refresh",
                 new RefreshRequest(disabledUser.Tokens.RefreshToken))).StatusCode);
 
-        await fixture.AssertPasswordResetGateAsync(asCashier: true);
-        await fixture.AssertPasswordResetGateAsync(asCashier: false);
+        await fixture.AssertNewCashierGateAsync();
+        await fixture.AssertPasswordResetGateAsync();
 
         // Group 14: notifications.
         using ApiActor unrelatedUser = await fixture.RegisterUserAsync("Unrelated user");
@@ -1311,7 +1312,9 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
             "SettlementGenerated",
             "SettlementApproved",
             "SettlementPaid",
-            "RedemptionReversed"
+            "RedemptionReversed",
+            "StaffAccountCreated",
+            "StaffDisabled"
         })
         {
             Assert.Contains(auditItems.EnumerateArray(), entry =>
@@ -1516,10 +1519,6 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
                 new CreateBranchRequest("Barber Branch", "Cairo", 30.0444m, 31.2357m, true))
                 .RequireCreatedAsync();
 
-            ApiActor laundryCashier = await CreateCashierAsync(laundryBranch);
-            ApiActor supermarketCashier = await CreateCashierAsync(supermarketBranch);
-            ApiActor barberCashier = await CreateCashierAsync(barberBranch);
-
             ApiActor laundryOwner = await CompleteProviderPasswordChangeAsync(
                 laundryProvider,
                 assertPasswordGate: true);
@@ -1529,6 +1528,11 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
             ApiActor barberOwner = await CompleteProviderPasswordChangeAsync(
                 barberProvider,
                 assertPasswordGate: false);
+
+            // Two cashiers are created by the administrator and one by the provider owner.
+            ApiActor laundryCashier = await CreateCashierAsync(admin, "admin", laundryBranch);
+            ApiActor supermarketCashier = await CreateCashierAsync(admin, "admin", supermarketBranch);
+            ApiActor barberCashier = await CreateCashierAsync(barberOwner, "provider", barberBranch);
 
             CatalogItemResponse wash = await PostAsProviderAsync<CatalogItemResponse>(
                 laundryOwner,
@@ -1765,20 +1769,40 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
         }
 
         /// <summary>
-        /// No endpoint lets an administrator create a cashier or a normal user, so MustChangePassword reaches them
-        /// only through the administrator's password reset.
+        /// A cashier created by the administrator is locked out until the password is changed, then works, and loses
+        /// everything the moment the provider disables them.
         /// </summary>
-        public async Task AssertPasswordResetGateAsync(bool asCashier)
+        public async Task AssertNewCashierGateAsync()
+        {
+            StaffAccountCreatedResponse created =
+                await CreateStaffAccountAsync(World.Admin, "admin", _laundryBranchId, "Gated cashier");
+            using ApiActor gated = await LoginActorAsync(created.Email, created.TemporaryPassword);
+            await AssertMustChangePasswordGateAsync(gated);
+
+            using ApiActor released = CreateActor(await PostAsUserAsync<AuthResponse>(
+                gated,
+                "/api/auth/change-password",
+                new ChangePasswordRequest(created.TemporaryPassword, ChangedPassword)).RequireOkAsync());
+            // An unknown QR gives 404 only after the cashier policy and branch checks have passed.
+            Assert.Equal(HttpStatusCode.NotFound, await ScanUnknownQrAsync(released));
+
+            Assert.Equal(HttpStatusCode.NoContent, (
+                await PostAsProviderAsync<JsonElement>(
+                    World.LaundryProvider,
+                    $"/api/provider/staff/{created.StaffId}/disable")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, await ScanUnknownQrAsync(released));
+
+            async Task<HttpStatusCode> ScanUnknownQrAsync(ApiActor cashier)
+                => (await PostAsCashierAsync<JsonElement>(
+                    cashier,
+                    "/api/provider/redemptions/scan",
+                    new RedemptionTokenRequest(new string('x', 43)))).StatusCode;
+        }
+
+        /// <summary>Customers register themselves, so only the administrator's password reset forces a change.</summary>
+        public async Task AssertPasswordResetGateAsync()
         {
             using ApiActor registered = await RegisterUserAsync("Password reset customer");
-            if (asCashier)
-            {
-                _ = await PostAsAdminAsync<StaffMemberResponse>(
-                    "/api/admin/staff",
-                    new AssignStaffRequest(registered.UserId, _laundryBranchId, StaffRole.Cashier))
-                    .RequireCreatedAsync();
-            }
-
             ResetUserPasswordResponse reset = await PostAsAdminAsync<ResetUserPasswordResponse>(
                 $"/api/admin/users/{registered.UserId}/reset-password").RequireOkAsync();
             using ApiActor gated = await LoginActorAsync(registered.Email, reset.TemporaryPassword);
@@ -1791,15 +1815,6 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
             using ApiActor released = CreateActor(changed);
             Assert.Equal(HttpStatusCode.OK, (
                 await GetAsUserAsync<JsonElement>(released, "/api/wallet/summary")).StatusCode);
-            if (asCashier)
-            {
-                // An unknown QR gives 404 only after the cashier policy and branch checks have passed.
-                Assert.Equal(HttpStatusCode.NotFound, (
-                    await PostAsCashierAsync<JsonElement>(
-                        released,
-                        "/api/provider/redemptions/scan",
-                        new RedemptionTokenRequest(new string('x', 43)))).StatusCode);
-            }
         }
 
         /// <summary>Every registered /api route and method, with a random GUID in place of each placeholder.</summary>
@@ -1867,15 +1882,29 @@ public sealed class WholeSystemAcceptanceTests(ITestOutputHelper output)
                 route.Equals("/api/auth/logout", StringComparison.OrdinalIgnoreCase) ||
                 route.Equals("/api/auth/refresh", StringComparison.OrdinalIgnoreCase);
 
-        private async Task<ApiActor> CreateCashierAsync(BranchResponse branch)
+        private async Task<ApiActor> CreateCashierAsync(ApiActor creator, string area, BranchResponse branch)
         {
-            using ApiActor registered = await RegisterUserAsync($"Cashier {branch.Name}");
-            _ = await PostAsAdminAsync<StaffMemberResponse>(
-                "/api/admin/staff",
-                new AssignStaffRequest(registered.UserId, branch.Id, StaffRole.Cashier))
-                .RequireCreatedAsync();
-            return await LoginActorAsync(registered.Email, InitialPassword);
+            StaffAccountCreatedResponse created =
+                await CreateStaffAccountAsync(creator, area, branch.Id, $"Cashier {branch.Name}");
+            using ApiActor temporary = await LoginActorAsync(created.Email, created.TemporaryPassword);
+            _ = await PostAsUserAsync<AuthResponse>(
+                temporary,
+                "/api/auth/change-password",
+                new ChangePasswordRequest(created.TemporaryPassword, ChangedPassword)).RequireOkAsync();
+            return await LoginActorAsync(created.Email, ChangedPassword);
         }
+
+        private async Task<StaffAccountCreatedResponse> CreateStaffAccountAsync(
+            ApiActor creator,
+            string area,
+            Guid branchId,
+            string fullName)
+            => await SendAsAsync<StaffAccountCreatedResponse>(
+                creator,
+                HttpMethod.Post,
+                $"/api/{area}/branches/{branchId}/staff-accounts",
+                new CreateStaffAccountRequest(fullName, $"cashier-{Guid.NewGuid():N}@example.test"))
+                .RequireCreatedAsync();
 
         public async Task<ApiActor> RegisterUserAsync(string displayName)
         {

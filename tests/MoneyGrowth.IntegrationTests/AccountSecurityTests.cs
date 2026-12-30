@@ -432,6 +432,7 @@ public sealed class AccountSecurityTests
             .Select(log => log.DetailsJson)
             .SingleAsync();
         Assert.DoesNotContain(response.TemporaryPassword, details, StringComparison.Ordinal);
+        Assert.NotEmpty(loggerProvider.Messages);
         Assert.DoesNotContain(
             loggerProvider.Messages,
             message => message.Contains(response.TemporaryPassword, StringComparison.Ordinal));

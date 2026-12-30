@@ -14,6 +14,17 @@ the authenticated user. Cashier routes require `CashierOnly` and the per-user
 The raw token is returned only when created; the database stores its SHA-256
 hash. Treat the token as a credential and do not log or persist it in analytics.
 
+### No usable card
+
+Creating a QR requires at least one `Active` card that has not passed its
+`ExpiresAt`. Otherwise `POST /api/redemptions/qr` returns `400 Bad Request` with
+the title `Active card required` and one of these codes:
+
+| `code` | Returned when |
+|---|---|
+| `CardExpired` | The customer has cards and all of them are expired, whether or not the expiry job has run |
+| `ActiveCardRequired` | The customer has no card, or at least one card is `PendingPayment` or `Cancelled`, even if the others are expired |
+
 ## Cashier workflow
 
 | Method | Route | Purpose |
@@ -42,12 +53,36 @@ cover the whole basket. The problem details separate two cases:
 | `Insufficient balance` | none | Every other uncovered basket, including one that the expired cards would not have covered, or that an unexpired balance could pay for in part |
 
 A card counts as expired from its `ExpiresAt`, whether or not the expiry job has
-run. Both cases count as a failed confirmation attempt. A customer whose cards
-have all expired cannot create a new QR: `POST /api/redemptions/qr` still returns
-`400` with the title `Active card required` and no `code`.
+run. In both cases a rejected confirm counts as a failed attempt; a rejected
+quote does not.
 
-### Locked QR response
+### Failed attempts and the locked QR
 
-Repeated failed confirmations can lock the QR token. Confirmation then returns
-`423 Locked`; clients must stop retrying that token and request a new QR. The
-token status endpoint reports token state but does not unlock a locked token.
+Only `/confirm` counts toward the lock. `/quote` and `/scan` never change the
+counter, even when they fail.
+
+| Confirm result | Counts |
+|---|---|
+| `400` `Card expired`, `Insufficient balance`, `Invalid catalog item` or `Inactive catalog item` | Yes |
+| `403` because an item belongs to another provider | Yes |
+| `400` validation error | No |
+| QR unknown, expired, used or cancelled | No |
+| `403` because of the cashier's branch assignment | No |
+| `409` conflict, `429` or `503` | No |
+| Replay of a completed redemption with the same idempotency key | No |
+
+The counter belongs to the QR token and includes attempts by every cashier. The
+fifth failed confirm returns `423 Locked` instead of its own error and locks the
+token permanently. After that, scan, quote and confirm all return `423` for it,
+and the status endpoint reports `Cancelled`. The customer must create a new QR,
+which starts from zero.
+
+Recommended cashier flow:
+
+1. Scan the QR.
+2. Always quote the basket before confirming it.
+3. If the quote fails, never confirm. Show the reason, change the basket and
+   quote again. Five failed confirms lock the customer's QR (`423`).
+4. If the quote succeeds, confirm the same basket.
+5. If confirm is still rejected, for example because the balance changed, go back
+   to step 2.

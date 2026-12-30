@@ -58,6 +58,13 @@ The following named tests are defined:
 17. `ExpiredCard_IsRejectedBecauseOfExpiryBeforeTheJobRuns_OnSqlServer`
 18. `ExpiringCards_CountOnlyCardsInsideTheThirtyDayWindow_OnSqlServer`
 19. `ReversalAfterPaid_RestoresUnitsInTheWallet_OnSqlServer`
+20. `TemporaryPassword_IsReturnedOnceAndNeverLoggedOrStored_OnSqlServer`
+21. `NewCashier_ChangesPasswordThenRedeemsForOwnBranchOnly_OnSqlServer`
+22. `DisabledStaff_LoseRedemptionAndSessionsImmediately_OnSqlServer`
+23. `Provider_CannotTouchAnotherProvidersStaff_OnSqlServer`
+24. `DuplicateEmail_ReturnsConflictAndCreatesNothing_OnSqlServer`
+25. `ParallelStaffCreation_SameEmailCreatesOneAccountAndDistinctEmailsAllSucceed`
+26. `ParallelStaffChanges_NeverFailWithServerErrorAndLeaveConsistentState`
 
 The first seven use real HTTP endpoints, transactions, and SQL Server
 concurrency behavior. The migration tests apply migrations, verify the

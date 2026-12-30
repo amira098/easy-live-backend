@@ -42,6 +42,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     private bool? PasswordResetEnabled { get; set; }
     private int? AuthPermitLimit { get; set; }
     private int? AccountSecurityPermitLimit { get; set; }
+    private int? StaffAccountPermitLimit { get; set; }
     private TimeSpan? PasswordResetTokenLifespan { get; set; }
     private bool _hostCreated;
 
@@ -59,7 +60,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         bool? passwordResetEnabled = null,
         int? authPermitLimit = null,
         int? accountSecurityPermitLimit = null,
-        TimeSpan? passwordResetTokenLifespan = null)
+        TimeSpan? passwordResetTokenLifespan = null,
+        int? staffAccountPermitLimit = null)
     {
         if (_hostCreated)
         {
@@ -80,6 +82,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         AuthPermitLimit = authPermitLimit;
         AccountSecurityPermitLimit = accountSecurityPermitLimit;
         PasswordResetTokenLifespan = passwordResetTokenLifespan;
+        StaffAccountPermitLimit = staffAccountPermitLimit;
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -104,6 +107,13 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             {
                 settings["RateLimiting:AccountSecurityPermitLimit"] =
                     accountSecurityPermitLimit.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (StaffAccountPermitLimit is { } staffAccountPermitLimit)
+            {
+                string limit = staffAccountPermitLimit.ToString(CultureInfo.InvariantCulture);
+                settings["RateLimiting:AdminStaffAccountPermitLimit"] = limit;
+                settings["RateLimiting:ProviderStaffAccountPermitLimit"] = limit;
             }
 
             if (RequireConfirmedEmail is { } requireConfirmedEmail)
@@ -172,8 +182,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
             if (TestLoggerProvider is not null)
             {
-                services.RemoveAll<ILoggerProvider>();
-                services.AddSingleton(TestLoggerProvider);
+                services.AddCapturedLogging(TestLoggerProvider);
             }
 
             if (PasswordResetTokenLifespan is { } tokenLifespan)
@@ -204,6 +213,20 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         }
 
         base.Dispose(disposing);
+    }
+}
+
+internal static class CapturedLoggingExtensions
+{
+    /// <summary>
+    /// Serilog's logger factory ignores registered <see cref="ILoggerProvider"/>s, so the factory itself has to be
+    /// replaced for a test to see any log message.
+    /// </summary>
+    public static void AddCapturedLogging(this IServiceCollection services, ILoggerProvider provider)
+    {
+        services.RemoveAll<ILoggerFactory>();
+        services.AddSingleton<ILoggerFactory>(_ => LoggerFactory.Create(logging =>
+            logging.SetMinimumLevel(LogLevel.Trace).AddProvider(provider)));
     }
 }
 

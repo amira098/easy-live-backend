@@ -137,24 +137,22 @@ public sealed class AdminUserService(
                 throw new NotFoundException("The user was not found.");
             }
 
-            if (!user.IsActive)
+            // An account already disabled by its provider still has to become an administrator's decision.
+            if (!user.IsActive && user.DisabledByProviderId is null)
             {
                 return;
             }
 
-            if (await userManager.IsInRoleAsync(user, Roles.Admin) &&
+            if (user.IsActive &&
+                await userManager.IsInRoleAsync(user, Roles.Admin) &&
                 await CountActiveAdminsAsync(ct) <= 1)
             {
                 throw new ConflictException("The last active administrator cannot be disabled.");
             }
 
             user.IsActive = false;
-            DateTimeOffset now = timeProvider.GetUtcNow();
-            await db.RefreshTokens
-                .Where(token => token.UserId == user.Id && token.RevokedAt == null)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(token => token.RevokedAt, (DateTimeOffset?)now),
-                    ct);
+            user.DisabledByProviderId = null;
+            await db.RevokeRefreshTokensAsync(user.Id, timeProvider.GetUtcNow(), ct);
             db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
                 adminUserId,
                 "UserDisabled",
@@ -178,6 +176,7 @@ public sealed class AdminUserService(
             if (!user.IsActive)
             {
                 user.IsActive = true;
+                user.DisabledByProviderId = null;
                 db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
                     adminUserId,
                     "UserEnabled",
@@ -293,29 +292,8 @@ public sealed class AdminUserService(
                     throw new NotFoundException("The user was not found.");
                 }
 
-                string temporaryPassword = TemporaryPasswordGenerator.Generate();
-                string resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
-                IdentityResult reset = await userManager.ResetPasswordAsync(
-                    user,
-                    resetToken,
-                    temporaryPassword);
-                if (!reset.Succeeded)
-                {
-                    throw new AppException(
-                        StatusCodes.Status400BadRequest,
-                        "Password reset failed",
-                        "The temporary password could not be assigned.");
-                }
-
-                user.MustChangePassword = true;
-                await db.SaveChangesAsync(ct);
-                await db.RefreshTokens
-                    .Where(token => token.UserId == user.Id && token.RevokedAt == null)
-                    .ExecuteUpdateAsync(
-                        setters => setters.SetProperty(
-                            token => token.RevokedAt,
-                            (DateTimeOffset?)timeProvider.GetUtcNow()),
-                        ct);
+                string temporaryPassword = await userManager.AssignTemporaryPasswordAsync(user);
+                await db.RevokeRefreshTokensAsync(user.Id, timeProvider.GetUtcNow(), ct);
                 db.AdminAuditLogs.Add(AdminAuditLogFactory.Create(
                     adminUserId,
                     "UserPasswordReset",

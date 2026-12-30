@@ -309,7 +309,7 @@ public sealed class UserCardEndpoints : IEndpoint
             .WithName("GetMyWalletTransactions")
             .WithSummary("List wallet ledger transactions")
             .WithDescription("Returns the authenticated user's ledger entries, optionally filtered by card and time.")
-            .Produces<IReadOnlyList<LedgerEntryResponse>>()
+            .Produces<PagedResult<LedgerEntryResponse>>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
     }
 

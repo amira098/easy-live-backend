@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using MoneyGrowth.Api.Persistence;
 using Testcontainers.MsSql;
 using Xunit.Abstractions;
@@ -129,7 +130,8 @@ public sealed class SqlServerApiFactory(
     string connectionString,
     TimeProvider? timeProvider = null,
     int? accountSecurityPermitLimit = null,
-    int? reportExportPermitLimit = null)
+    int? reportExportPermitLimit = null,
+    ILoggerProvider? loggerProvider = null)
     : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -167,6 +169,11 @@ public sealed class SqlServerApiFactory(
             {
                 services.RemoveAll<TimeProvider>();
                 services.AddSingleton(timeProvider);
+            }
+
+            if (loggerProvider is not null)
+            {
+                services.AddCapturedLogging(loggerProvider);
             }
         });
     }

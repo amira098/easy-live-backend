@@ -40,7 +40,7 @@ jobs:
         env:
           RUN_SQLSERVER_TESTS: "true"
           # The only place this minimum is stored: the number of [SqlServerFact] tests. Raise it when adding one.
-          MIN_SQLSERVER_TESTS: "19"
+          MIN_SQLSERVER_TESTS: "26"
         shell: bash
         run: |
           result_dir="$RUNNER_TEMP/sqlserver-results"

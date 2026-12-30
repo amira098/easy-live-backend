@@ -26,16 +26,12 @@ public sealed class AccountSecurityMigrationTests
         await db.Database.ExecuteSqlRawAsync(
             "CREATE TABLE __EFMigrationsHistory " +
             "(MigrationId TEXT NOT NULL PRIMARY KEY, ProductVersion TEXT NOT NULL);");
-        foreach (string migration in db.Database.GetMigrations())
+        // Only earlier migrations: a later one marked as applied would be rolled back by targeting this one.
+        foreach (string migration in db.Database.GetMigrations()
+            .TakeWhile(migration => migration != "20261224145014_Phase8A2AccountSecurity"))
         {
-            if (!string.Equals(
-                migration,
-                "20261224145014_Phase8A2AccountSecurity",
-                StringComparison.Ordinal))
-            {
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"INSERT INTO __EFMigrationsHistory (MigrationId, ProductVersion) VALUES ({migration}, '10.0.0');");
-            }
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO __EFMigrationsHistory (MigrationId, ProductVersion) VALUES ({migration}, '10.0.0');");
         }
         await db.GetService<IMigrator>()
             .MigrateAsync("20261224145014_Phase8A2AccountSecurity");

@@ -68,6 +68,9 @@ Provider owner routes are scoped to the signed-in provider:
   `PUT /api/provider/items/{id}`, `PATCH /api/provider/items/{id}/activate`,
   `PATCH /api/provider/items/{id}/deactivate`,
   `POST /api/provider/items/bulk-prices`, and `DELETE /api/provider/items/{id}`.
+- Staff: `GET /api/provider/staff`,
+  `POST /api/provider/branches/{branchId}/staff-accounts`, and
+  `POST /api/provider/staff/{id}/disable`, `/enable`, and `/reset-password`.
 
 ## Admin dashboard
 
@@ -76,6 +79,7 @@ Admin-only route groups:
 - Catalog: `/api/admin/categories`, `/api/admin/providers`,
   `/api/admin/providers/{providerId}/branches`, `/api/admin/staff`,
   `/api/admin/items`
+- Staff accounts: `POST /api/admin/branches/{branchId}/staff-accounts`
 - Card plans: `/api/admin/card-plan-groups`, `/api/admin/card-plans`, and
   `/api/admin/card-plans/{planId}/entitlements`
 - Cards and balances: `GET /api/admin/cards`, card activate/cancel actions, and
@@ -88,7 +92,8 @@ Admin-only route groups:
   `/expiring-cards`, and `/settlements-summary`
 - Users and audit: `/api/admin/users` and `GET /api/admin/audit-logs`
 
-See [Phase 7 API details](./PHASE7_API.md) for dashboard/report query semantics and
+See [Phase 8C](./PHASE8C_API.md) for staff accounts,
+[Phase 7 API details](./PHASE7_API.md) for dashboard/report query semantics and
 the [Phase 8B runbook](./PHASE8B.md) for notifications, operations, and health.
 
 ## Operational endpoints

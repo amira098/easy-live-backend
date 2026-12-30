@@ -54,3 +54,5 @@ login. The temporary password is returned only in the creation response.
 
 An existing user and branch are required. Assignment adds the `Cashier` Identity
 role when needed; the request selects the staff role (`Cashier` or `Manager`).
+To create a new cashier or manager account instead, see
+[Phase 8C](./PHASE8C_API.md).

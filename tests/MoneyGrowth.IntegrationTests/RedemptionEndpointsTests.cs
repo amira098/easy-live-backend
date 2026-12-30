@@ -41,17 +41,54 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
     }
 
-    [Fact]
-    public async Task ExpiredCard_IsRejectedBeforeExpiryJobRuns()
+    [Theory]
+    [InlineData(UserCardStatus.Active)] // Past its expiry, but the expiry job has not run yet.
+    [InlineData(UserCardStatus.Expired)]
+    public async Task CreateQr_WhenEveryCardIsExpired_ReturnsCardExpired(UserCardStatus secondCardStatus)
     {
-        using RedemptionFixture fixture = await CreateFixtureAsync(
-            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1));
+        DateTimeOffset expired = DateTimeOffset.UtcNow.AddMinutes(-1);
+        using RedemptionFixture fixture = await CreateFixtureAsync(expiresAt: expired);
+        await AddCardAsync(fixture.CustomerId, secondCardStatus, expired);
 
-        HttpResponseMessage response = await fixture.UserClient.PostAsync(
-            "/api/redemptions/qr",
-            null);
+        await AssertQrRejectedAsync(fixture.UserClient, "CardExpired");
+    }
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    [Fact]
+    public async Task CreateQr_WithoutAnyCard_ReturnsActiveCardRequired()
+    {
+        using HttpClient client = await CreateUserClientAsync(Roles.User);
+
+        await AssertQrRejectedAsync(client, "ActiveCardRequired");
+    }
+
+    [Theory]
+    [InlineData(UserCardStatus.PendingPayment, false)]
+    [InlineData(UserCardStatus.Cancelled, false)]
+    [InlineData(UserCardStatus.PendingPayment, true)] // Not all of the cards are expired.
+    public async Task CreateQr_WhenACardIsNeitherActiveNorExpired_ReturnsActiveCardRequired(
+        UserCardStatus status,
+        bool alsoHasExpiredCard)
+    {
+        using HttpClient client = await CreateUserClientAsync(Roles.User);
+        await AddCardAsync(GetUserId(client), status, expiresAt: null);
+        if (alsoHasExpiredCard)
+        {
+            await AddCardAsync(GetUserId(client), UserCardStatus.Expired, DateTimeOffset.UtcNow.AddMinutes(-1));
+        }
+
+        await AssertQrRejectedAsync(client, "ActiveCardRequired");
+    }
+
+    [Fact]
+    public async Task CreateQr_WithOneUsableCardAmongUnusableOnes_ReturnsCreated()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync();
+        await AddCardAsync(fixture.CustomerId, UserCardStatus.Expired, DateTimeOffset.UtcNow.AddMinutes(-1));
+        await AddCardAsync(fixture.CustomerId, UserCardStatus.PendingPayment, expiresAt: null);
+
+        HttpResponseMessage response = await fixture.UserClient.PostAsync("/api/redemptions/qr", null);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
     }
 
     [Fact]
@@ -389,6 +426,29 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
     }
 
     [Fact]
+    public async Task RejectedQuotes_NeverCountTowardTheLock()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 10m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            HttpResponseMessage quote = await fixture.CashierClient.PostAsJsonAsync(
+                "/api/provider/redemptions/quote",
+                new RedemptionQuoteRequest(
+                    token.Token,
+                    [new RedemptionItemRequest(fixture.ItemId, 2)]));
+            Assert.Equal(HttpStatusCode.BadRequest, quote.StatusCode);
+        }
+
+        Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
+        HttpResponseMessage confirm = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, "confirm-after-rejected-quotes"));
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+    }
+
+    [Fact]
     public async Task QuoteIsWriteFree_AndUserCannotCallCashierEndpoints()
     {
         using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
@@ -614,6 +674,36 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         });
         await db.SaveChangesAsync();
         return client;
+    }
+
+    private async Task AddCardAsync(Guid userId, UserCardStatus status, DateTimeOffset? expiresAt)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.UserCards.Add(new UserCard
+        {
+            UserId = userId,
+            CardPlanId = Guid.CreateVersion7(),
+            CardPlanGroupId = Guid.CreateVersion7(),
+            PurchasedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+            ExpiresAt = expiresAt,
+            Status = status,
+            PricePaid = 100m,
+            PlanName = "Extra card",
+            GroupName = "Test group",
+            GroupType = CardPlanGroupType.Group
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task AssertQrRejectedAsync(HttpClient userClient, string expectedCode)
+    {
+        HttpResponseMessage response = await userClient.PostAsync("/api/redemptions/qr", null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Active card required", problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal(expectedCode, problem.RootElement.GetProperty("code").GetString());
     }
 
     private async Task<CreateRedemptionTokenResponse> CreateQrAsync(HttpClient userClient)

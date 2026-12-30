@@ -2,11 +2,12 @@
 
 هذا الملف هو العقد العملي لفريقي تطبيق المستخدم وCashier App. المصدر الفعلي:
 [OpenAPI](./openapi.json)، ومسارات الاستخدام في [Phase 1](./PHASE1_API.md) إلى
-[Phase 7](./PHASE7_API.md)، ومسارات الإشعارات والتشغيل في [Phase 8B](./PHASE8B.md).
+[Phase 7](./PHASE7_API.md)، ومسارات الإشعارات والتشغيل في [Phase 8B](./PHASE8B.md)،
+وحسابات الموظفين في [Phase 8C](./PHASE8C_API.md).
 
 تم تصدير [openapi.json](./openapi.json) من التطبيق الحقيقي عبر
-`WebApplicationFactory<Program>` و`ISwaggerProvider`؛ المستند هو OpenAPI 3.1.1،
-ويتضمن 85 مساراً و99 schema.
+`WebApplicationFactory<Program>` و`ISwaggerProvider`؛ المستند هو OpenAPI 3.0.4،
+ويتضمن 92 مساراً (110 عمليات) و121 schema.
 
 ## 1. Base URL والبيئات
 
@@ -88,13 +89,54 @@ Login ناجح
 
 | الشاشة/خطوة | Endpoint | سلوك إلزامي |
 |---|---|---|
-| Staff gate | تسجيل الدخول ثم JWT بدور `Cashier` أو `Manager` | مطلوب `CashierOnly` |
+| Staff gate | تسجيل الدخول ثم JWT بدور `Cashier` | المدير (`Manager`) يحمل أيضاً دور `Cashier`؛ لا يوجد دور JWT باسم `Manager` |
+| أول دخول | `GET /api/auth/me` ثم `POST /api/auth/change-password` | الحساب الجديد يأتي بكلمة مرور مؤقتة و`mustChangePassword=true`؛ راجع القسم 2 |
 | Scan | `POST /api/provider/redemptions/scan` | validates QR ويعرض client balance |
-| Quote | `POST /api/provider/redemptions/quote` | dry run؛ لا يكتب خصماً |
-| Confirm | `POST /api/provider/redemptions/confirm` | نفس `IdempotencyKey` لكل retries |
+| Quote | `POST /api/provider/redemptions/quote` | إلزامي قبل كل Confirm؛ dry run لا يكتب خصماً ولا يُحسب محاولة فاشلة |
+| Confirm | `POST /api/provider/redemptions/confirm` | فقط بعد نجاح Quote لنفس السلة؛ نفس `IdempotencyKey` لكل retries |
 
-الكاشير يحتاج إسناداً نشطاً واحداً لفرع واحد. Confirm يرجع `423` إذا قفل QR بعد
-5 محاولات فاشلة؛ عندها اطلب من العميل إنشاء QR جديد ولا تعيد confirm للرمز القديم.
+الكاشير يحتاج إسناداً نشطاً واحداً لفرع واحد.
+
+لا يسجّل الكاشير نفسه: تنشئ الإدارة أو مالك المزود حسابه، ويستلم منهما البريد وكلمة المرور المؤقتة.
+إذا عُطّل الموظف يتوقف الاسترداد فوراً: يرجع `401` من كل المسارات ويفشل refresh؛ امسح tokens وارجع
+إلى شاشة Login. أما من يملك حساباً شخصياً خارج هذا المزود (عميل مثلاً) فيرجع له `403` من مسارات الاسترداد
+وتبقى بقية حسابه تعمل بعد تسجيل دخول جديد.
+
+### إدارة الموظفين (مالك المزود)
+
+| الشاشة/خطوة | Endpoint | ملاحظات |
+|---|---|---|
+| قائمة الموظفين | `GET /api/provider/staff?branchId=&isActive=&page=&pageSize=` | Paged؛ تشمل المعطّلين ما لم ترسل `isActive` |
+| إضافة موظف | `POST /api/provider/branches/{branchId}/staff-accounts` | `fullName`, `email`, `phone` اختياري، `role` = `Cashier` أو `Manager` |
+| تعطيل / تفعيل | `POST /api/provider/staff/{id}/disable` و`/enable` | `204`؛ `{id}` هو `id` من القائمة أو `staffId` من الإنشاء، وليس `userId` |
+| كلمة مرور جديدة | `POST /api/provider/staff/{id}/reset-password` | أخفِ الزر عندما `canResetPassword=false` |
+
+الإدارة تنشئ الموظف عبر `POST /api/admin/branches/{branchId}/staff-accounts` بنفس الطلب والاستجابة.
+
+`temporaryPassword` يظهر مرة واحدة فقط في استجابة الإنشاء أو reset ولا يمكن استرجاعه. اعرضه مع زر نسخ وتحذير،
+ولا تحفظه في التخزين المحلي أو logs أو analytics. إذا ضاع فاستخدم reset-password.
+
+#### المحاولات الفاشلة وقفل QR
+
+- `/confirm` وحده يزيد عداد المحاولات الفاشلة. `/quote` و`/scan` لا يزيدانه أبداً،
+  حتى عندما يفشلان.
+- يُحسب Confirm محاولة فاشلة إذا رُفضت السلة نفسها: `Card expired`،
+  `Insufficient balance`، `Invalid catalog item`، `Inactive catalog item`، أو `403`
+  لأن العنصر يتبع مزوداً آخر.
+- لا يُحسب: أخطاء validation، وQR غير موجود أو منتهٍ أو مستخدم أو ملغى، و`403` بسبب
+  إسناد الكاشير، و`409` و`503` و`429`، وإعادة إرسال `idempotencyKey` لعملية مكتملة.
+- المحاولة الفاشلة الخامسة ترجع `423` بدلاً من خطئها الأصلي، ويُقفل QR نهائياً.
+  بعدها يرجع `423` من scan وquote وconfirm، وتظهر حالة QR للعميل `Cancelled`.
+- العداد خاص بكل QR، ويشمل محاولات كل الكاشيرين عليه. QR الجديد يبدأ من صفر.
+
+التسلسل الموصى به للكاشير:
+
+1. Scan.
+2. Quote للسلة، دائماً قبل Confirm.
+3. إذا فشل Quote فلا ترسل Confirm: اعرض السبب، عدّل السلة، ثم أعد Quote.
+4. إذا نجح Quote فأرسل Confirm مرة واحدة بنفس السلة.
+5. إذا رُفض Confirm رغم نجاح Quote (تغير الرصيد مثلاً) فارجع إلى الخطوة 2.
+6. عند `423` اطلب من العميل إنشاء QR جديد، ولا ترسل الرمز القديم مرة أخرى.
 
 ## 4. Problem Details وUI messages
 
@@ -121,19 +163,20 @@ HTTP status؛ اعرض `detail` المختصر أو `code` mapping.
 | 400 | none — `Invalid password` | كلمة المرور الحالية غير صحيحة أو لا تحقق قواعد Strength |
 | 400 | none — `Invalid report query` | تصحيح فلتر التاريخ أو المعرّف أو النوع |
 | 400 | none — `QR token expired` | انتهت صلاحية QR؛ اطلب QR جديداً |
-| 400 | `CardExpired` | من Quote وConfirm: بطاقة العميل التي كانت ستغطي السلة منتهية؛ اطلب منه تجديدها أو شراء بطاقة جديدة |
+| 400 | `CardExpired` — `Card expired` | من Quote وConfirm: بطاقة العميل التي كانت ستغطي السلة منتهية؛ اطلب منه تجديدها أو شراء بطاقة جديدة |
 | 400 | none — `Insufficient balance` | الرصيد لا يكفي لهذا السلة |
-| 400 | none — `Active card required` | لا توجد بطاقة نشطة وغير منتهية |
+| 400 | `CardExpired` — `Active card required` | من إنشاء QR: كل بطاقات العميل منتهية؛ اعرض له تجديدها أو شراء بطاقة جديدة |
+| 400 | `ActiveCardRequired` — `Active card required` | من إنشاء QR: لا توجد أي بطاقة، أو توجد بطاقة غير مفعّلة (مثل `PendingPayment`)؛ اعرض شراء بطاقة أو انتظار التفعيل |
 | 401 | none | سجل الدخول مرة أخرى |
 | 401 | none — Invalid refresh token | انتهت الجلسة؛ امسح tokens وارجع للشاشة Login |
 | 403 | `PasswordChangeRequired` | يلزم تغيير كلمة المرور قبل المتابعة |
 | 403 | `EmailNotConfirmed` | تم إنشاء الحساب لكن البريد يحتاج تأكيداً |
+| 403 | `StaffAccountNotManaged` | لا يمكن للمزود إعادة تعيين كلمة مرور هذا الحساب؛ تواصل مع الإدارة |
 | 403 | none | ليس لديك صلاحية لهذه العملية |
 | 404 | none | العنصر أو المورد غير موجود |
-| 409 | `settlement_generation_conflict` | توجد تسوية متداخلة أو تعارضت العملية |
+| 409 | `settlement_generation_conflict` | توجد تسوية متداخلة أو تعارضت العملية؛ لا تعد المحاولة تلقائياً |
 | 409 | `settlement_update_conflict` | تغيرت حالة التسوية؛ حدّث الصفحة |
-| 409 | `settlement_generation_conflict` can appear repeatedly | لا تعيد توليد التسوية تلقائياً |
-| 409 | `redemption_confirmation_conflict` | تعارض تأكيد الاسترداد؛ اعرض النتيجة ولا تعيد بيد جديدة |
+| 409 | `redemption_confirmation_conflict` | تعارض تأكيد الاسترداد؛ لا تعد إرسال Confirm تلقائياً ولا ترسله بـ `idempotencyKey` جديد. امسح QR نفسه مرة أخرى لمعرفة الحالة (القسم 5) |
 | 409 | `redemption_reversal_conflict` | تعارض عكس الاسترداد؛ حدّث وافحص الحالة |
 | 409 | `card_activation_conflict` | تعارض تفعيل البطاقة؛ حدّث البطاقة |
 | 409 | `balance_adjustment_conflict` | تعارض تعديل الرصيد؛ حدّث الرصيد |
@@ -142,10 +185,15 @@ HTTP status؛ اعرض `detail` المختصر أو `code` mapping.
 | 409 | `email_confirmation_conflict` | تعارض تأكيد البريد؛ اطلب رابطاً جديداً |
 | 409 | `password_reset_conflict` | تعارضت عملية reset؛ اطلب رابطاً جديداً |
 | 409 | `device_token_registration_conflict` | تعارض سجل device؛ أعد تسجيل الجهاز مرة بعد التحقق |
+| 409 | `EmailAlreadyInUse` | يوجد حساب بهذا البريد؛ استخدم بريداً آخر |
+| 409 | `StaffAccountDisabled` | لم يُعطَّل هذا الحساب من جهة المزود؛ تواصل مع الإدارة لتفعيله |
+| 409 | `StaffAlreadyAssigned` | الموظف لديه إسناد نشط آخر؛ عطّله أولاً |
+| 409 | `staff_account_creation_conflict`, `staff_disable_conflict`, `staff_enable_conflict`, `staff_password_reset_conflict` | تعارض مع تحديث آخر؛ حدّث قائمة الموظفين |
 | 409 | none — duplicate account/provider/category | الاسم أو الحساب موجود مسبقاً |
 | 409 | none — QR already used/cancelled | QR أصبح مستخدماً أو ملغياً؛ اطلب QR جديداً |
-| 423 | none — QR token locked | رمز QR مقفل؛ اطلب من العميل QR جديداً ولا تعيد Confirm |
+| 423 | none — QR token locked | رمز QR مقفل بعد 5 محاولات Confirm فاشلة؛ اطلب من العميل QR جديداً ولا تستخدم الرمز القديم |
 | 429 | `RateLimitExceeded` | أنت ترسل طلبات بسرعة؛ انتظر وأعد المحاولة |
+| 429 | none | تجاوزت الحد، ومنه حد إنشاء حسابات الموظفين؛ انتظر مدة `Retry-After` |
 | 503 | `*_unavailable` | الخدمة مشغولة مؤقتاً؛ اتبع Retry-After ثم جرب مرة واحدة |
 | 500 | none | خطأ غير متوقع؛ اعرض رسالة عامة ولا ترسل بيانات حساسة |
 
@@ -160,7 +208,11 @@ HTTP status؛ اعرض `detail` المختصر أو `code` mapping.
 `password_change_unavailable`,
 `email_confirmation_unavailable`,
 `password_reset_unavailable`,
-`device_token_registration_unavailable`.
+`device_token_registration_unavailable`,
+`staff_account_creation_unavailable`,
+`staff_disable_unavailable`,
+`staff_enable_unavailable`,
+`staff_password_reset_unavailable`.
 
 لا تولّد code جديداً في Flutter. أعد الـ code raw من المشكلة داخل logs دون QR
 token أو refresh/access token.
@@ -170,13 +222,19 @@ token أو refresh/access token.
 - `409 Conflict`: اعرض رسالة واضحة وحدّث المورد، ولا تستخدم retry تلقائي.
 - `503 Service Unavailable`: اقرأ `Retry-After` بالثواني، انتظر، ثم retry مرة واحدة
   فقط. إذا فشل مجدداً توقف واعرض الوضع المؤقت.
-- `423 Locked` من Confirm: لا retry. QR مقفل نهائياً لهذه الحالة؛ أنشئ QR جديداً من
+- `423 Locked` من Scan أو Quote أو Confirm: لا retry. QR مقفل نهائياً لهذه الحالة؛ أنشئ QR جديداً من
   العميل.
 - `Cashier confirm`: احتفظ بـ `IdempotencyKey` ثابتاً داخل شاشة العملية. استخدمه في
   كل automatic retry وإعادة تشغيل Confirm لنفس السلة والQR. لا ينشئ request جديد
   بمفتاح مختلف عند network uncertainty.
-- لا تتكرر Confirm بعد معرف وجود `409 redemption_confirmation_conflict`;
-  أعد scan أو اعرض حالة العملية.
+- إذا رجع Confirm بـ `409 redemption_confirmation_conflict` فلا ترسله مرة أخرى
+  تلقائياً. امسح QR نفسه (Scan) أولاً لمعرفة ما حدث:
+  - رجع `409` ومعه `The QR token has already been used.`: العملية اكتملت بالفعل؛ لا
+    تكررها.
+  - نجح Scan: لم يُخصم شيء بهذا الرمز؛ ابدأ من Quote ثم Confirm بنفس
+    `idempotencyKey`.
+  - رجع أن QR منتهٍ أو ملغى: لم يُخصم شيء بهذا الرمز؛ اطلب من العميل QR جديداً
+    وابدأ من Scan.
 - إنشاء QR ينشّط QR جديداً ويلغي QR نشطاً سابقاً لنفس المستخدم.
 
 ## 6. Pagination والتواريخ والأموال والأرصدة
@@ -527,26 +585,30 @@ GET /api/wallet/transactions?cardId=77777777-7777-4777-8777-777777777777&page=1&
 Authorization: Bearer <accessToken>
 ```
 
-Response `200` من نوع `LedgerEntryResponse[]`، مثال:
+Response `200` من نوع `PagedResult<LedgerEntryResponse>`، الأحدث أولاً:
 
 ```json
-[
-  {
-    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    "userCardBalanceId": "99999999-9999-4999-8999-999999999999",
-    "type": "Purchase",
-    "amount": 80.00,
-    "balanceAfter": 80.00,
-    "referenceType": "UserCard",
-    "referenceId": "77777777-7777-4777-8777-777777777777",
-    "idempotencyKey": "purchase:77777777777777777777777777777777:000",
-    "note": "Initial entitlement at card activation.",
-    "createdAt": "2026-12-28T10:35:00+00:00"
-  }
-]
+{
+  "items": [
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "userCardBalanceId": "99999999-9999-4999-8999-999999999999",
+      "type": "Purchase",
+      "amount": 80.00,
+      "balanceAfter": 80.00,
+      "referenceType": "UserCard",
+      "referenceId": "77777777-7777-4777-8777-777777777777",
+      "idempotencyKey": "purchase:77777777777777777777777777777777:000",
+      "note": "Initial entitlement at card activation.",
+      "createdAt": "2026-12-28T10:35:00+00:00"
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "totalCount": 1,
+  "totalPages": 1
+}
 ```
-
-يرجع ledger `PagedResult` بما في ذلك `items`, `page`, `pageSize`, و`totalCount`.
 
 ### 7.9 Create/status QR
 

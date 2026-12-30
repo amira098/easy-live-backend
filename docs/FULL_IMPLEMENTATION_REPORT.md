@@ -148,6 +148,7 @@ erDiagram
 9. `20261222121755_Phase7AdminDashboardUsersReports`
 10. `20261222141407_Phase8BNotificationsAndDevices`
 11. `20261224145014_Phase8A2AccountSecurity`
+12. `20261230141841_Phase8CStaffAccounts`
 
 ## 5. جرد نقاط النهاية الفعلي
 
@@ -448,7 +449,7 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 - **البريد:** `ConsoleEmailSender` للتطوير/الاختبار فقط و`DisabledEmailSender` لا يرسل في Production عند تعطيل الميزات. لا يوجد sender إنتاجي مرفق؛ يلزم اختياره قبل تفعيل confirmation/reset.
 - **FCM/APNs:** `LoggingPushSender` extension point فقط، لا يرسل إلى خدمة push فعلية. سجلات device tokens موجودة، والـ token الخام محفوظ للإرسال.
 - **كلمات المرور المؤقتة:** التنفيذ موجود؛ إنشاء Provider ينشئ owner ويعيد كلمة مؤقتة، وإعادة ضبط كلمة مرور المستخدم من الإدارة تعيد كلمة مؤقتة وتضبط `MustChangePassword`. middleware يمنع المسارات الأخرى حتى التغيير. يلزم قرار آمن لتسليمها ودورة دعم/انتهاء صلاحيتها؛ وهي حالياً في response.
-- **إنشاء حساب الكاشير:** `POST /api/admin/staff` يسند مستخدماً موجوداً إلى فرع ويضيف دور Cashier؛ لا ينشئ حساب المستخدم نفسه أو بيانات اعتماده.
+- **إنشاء حساب الكاشير:** اكتمل في Phase 8C؛ الإدارة ومالك المزود ينشئان حساب الكاشير أو المدير بكلمة مرور مؤقتة. راجع [PHASE8C_API.md](./PHASE8C_API.md). يبقى `POST /api/admin/staff` لإسناد مستخدم موجود.
 - **قيمة وحدات الخدمة في settlement:** تحسب حالياً من سعر الكتالوج Snapshot × الكمية عن طريق `ISettlementValueCalculator`، وليس من قيمة مالية مستقلة لكل وحدة entitlement. يجب اعتماد سياسة المنتج/المحاسبة.
 - **تصدير Settlement CSV:** الأعمدة `Kind,ProviderName,RedemptionId,Amount,ReversalReason`؛ يطبق الحماية المشتركة ضد formula injection ويغطي اختبار التكامل اسم مزود يبدأ بـ `=`.
 - **النسخ والاستعادة:** المستودع يحتوي توصيات تشغيلية فقط؛ لا توجد سياسة backup مجدولة أو restore automation أو اختبار استعادة ضمن CI.

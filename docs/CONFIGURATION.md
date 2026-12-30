@@ -30,6 +30,8 @@ Development or integration-test secrets into production.
 | `RateLimiting__CashierPermitLimit`, `RateLimiting__CashierWindowSeconds` | 30 requests per 60 seconds per authenticated user by default. |
 | `RateLimiting__ReportViewPermitLimit`, `RateLimiting__ReportViewWindowSeconds` | 60 requests per 60 seconds per admin by default, shared by the admin dashboard, JSON reports, and the audit log. |
 | `RateLimiting__ReportExportPermitLimit`, `RateLimiting__ReportExportWindowSeconds` | 10 CSV exports per 60 seconds per admin by default, counted separately from JSON views. |
+| `RateLimiting__AdminStaffAccountPermitLimit`, `RateLimiting__AdminStaffAccountWindowSeconds` | 60 staff accounts created per 3600 seconds per admin by default. Rejected requests count too. |
+| `RateLimiting__ProviderStaffAccountPermitLimit`, `RateLimiting__ProviderStaffAccountWindowSeconds` | 20 staff accounts created per 3600 seconds per provider by default. Rejected requests count too. |
 | `Reports__CsvMaxRows` | 100,000 rows. |
 | `Database__MigrateOnStartup` | `false` in Production. Enable only for local development or an explicitly single-instance deployment. |
 | `Database__SeedOnStartup` | `false` in Production. |

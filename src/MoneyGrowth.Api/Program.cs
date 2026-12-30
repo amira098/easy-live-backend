@@ -20,6 +20,7 @@ using MoneyGrowth.Api.Features.Redemptions;
 using MoneyGrowth.Api.Features.Settlements;
 using MoneyGrowth.Api.Features.AdminDashboard;
 using MoneyGrowth.Api.Features.Notifications;
+using MoneyGrowth.Api.Features.Staff;
 using MoneyGrowth.Api.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -80,6 +81,7 @@ builder.Services.AddScoped<IRedemptionReversalService, RedemptionReversalService
 builder.Services.AddScoped<IAdminReportingService, AdminReportingService>();
 builder.Services.AddScoped<IDashboardSectionService, DashboardSectionService>();
 builder.Services.AddScoped<IAdminUserService, AdminUserService>();
+builder.Services.AddScoped<IStaffAccountService, StaffAccountService>();
 builder.Services.AddScoped<IAdminAuditLogService, AdminAuditLogService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IDeviceTokenService, DeviceTokenService>();
