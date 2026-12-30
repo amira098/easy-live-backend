@@ -31,7 +31,7 @@ public sealed class AdminAuditLogEndpoints : IEndpoint
                 pageSize,
                 ct)))
             .RequireAuthorization(Policies.AdminOnly)
-            .RequireRateLimiting(RateLimitPolicies.ReportExports)
+            .RequireRateLimiting(RateLimitPolicies.AdminReports)
             .WithTags("Admin Audit")
             .WithName("GetAdminAuditLogs")
             .WithSummary("Search the immutable admin audit log")

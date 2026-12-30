@@ -55,6 +55,9 @@ The following named tests are defined:
 14. `CardExpiryJob_TwoParallelRunsExpireEachCardOnce`
 15. `CardExpiryJob_OverlappingInstancesExpireEachCardOnce`
 16. `WholeSystem_OperatesThroughTheHttpApi_OnSqlServer`
+17. `ExpiredCard_IsRejectedBecauseOfExpiryBeforeTheJobRuns_OnSqlServer`
+18. `ExpiringCards_CountOnlyCardsInsideTheThirtyDayWindow_OnSqlServer`
+19. `ReversalAfterPaid_RestoresUnitsInTheWallet_OnSqlServer`
 
 The first seven use real HTTP endpoints, transactions, and SQL Server
 concurrency behavior. The migration tests apply migrations, verify the

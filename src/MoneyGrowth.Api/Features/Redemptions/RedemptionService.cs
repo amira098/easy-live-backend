@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +22,8 @@ public sealed class RedemptionService(
     private const int TokenLifetimeSeconds = 90;
     private const int MaximumFailedAttempts = 5;
     private const int MaximumConcurrencyAttempts = 3;
+    private const string CardExpiredTitle = "Card expired";
+    private const string CardExpiredCode = "CardExpired";
 
     public async Task<CreateRedemptionTokenResponse> CreateTokenAsync(Guid userId, CancellationToken ct)
     {
@@ -149,10 +152,7 @@ public sealed class RedemptionService(
         RedemptionAllocationPlan plan = planning.Plan;
         if (!plan.IsFullyCovered)
         {
-            throw new AppException(
-                StatusCodes.Status400BadRequest,
-                "Insufficient balance",
-                "The customer's eligible balances cannot cover the full redemption.");
+            ThrowNotCovered(isConfirm: false, planning.IsRejectedOnlyByCardExpiry);
         }
 
         return ToQuoteResponse(plan);
@@ -194,10 +194,7 @@ public sealed class RedemptionService(
                     RedemptionAllocationPlan plan = planning.Plan;
                     if (!plan.IsFullyCovered)
                     {
-                        throw new RedemptionBusinessException(
-                            StatusCodes.Status400BadRequest,
-                            "Insufficient balance",
-                            "The customer's eligible balances cannot cover the full redemption.");
+                        ThrowNotCovered(isConfirm: true, planning.IsRejectedOnlyByCardExpiry);
                     }
 
                     var redemption = new Redemption
@@ -292,7 +289,7 @@ public sealed class RedemptionService(
                     throw TokenLockedException();
                 }
 
-                throw new AppException(exception.StatusCode, exception.Title, exception.Message);
+                throw new AppException(exception.StatusCode, exception.Title, exception.Message, exception.Code);
             }
             catch (AppException exception)
             {
@@ -381,7 +378,7 @@ public sealed class RedemptionService(
     private static string GetFailureReason(string title, string message)
         => title switch
         {
-            "Insufficient balance" => "insufficient_balance",
+            "Insufficient balance" or CardExpiredTitle => "insufficient_balance",
             "QR token locked" => "token_locked",
             "QR token expired" => "invalid_token",
             "Provider mismatch" => "provider_mismatch",
@@ -461,7 +458,14 @@ public sealed class RedemptionService(
             availableBalances,
             provider.CategoryId,
             now);
-        return new RedemptionPlanningResult(plan, balances);
+        bool isRejectedOnlyByCardExpiry = RedemptionAllocationPlanner.IsRejectedOnlyByCardExpiry(
+            plan,
+            requestedItems,
+            itemsById,
+            availableBalances,
+            provider.CategoryId,
+            now);
+        return new RedemptionPlanningResult(plan, balances, isRejectedOnlyByCardExpiry);
     }
 
     private async Task<List<UserCardBalance>> LoadBalancesAsync(
@@ -667,18 +671,40 @@ public sealed class RedemptionService(
                         allocation.AmountOrUnitsDeducted)).ToList()))
                 .ToList());
 
+    [DoesNotReturn]
+    private static void ThrowNotCovered(bool isConfirm, bool isRejectedOnlyByCardExpiry)
+    {
+        if (isRejectedOnlyByCardExpiry)
+        {
+            ThrowBusinessFailure(
+                isConfirm,
+                StatusCodes.Status400BadRequest,
+                CardExpiredTitle,
+                "The customer's card that would cover this redemption has expired.",
+                CardExpiredCode);
+        }
+
+        ThrowBusinessFailure(
+            isConfirm,
+            StatusCodes.Status400BadRequest,
+            "Insufficient balance",
+            "The customer's eligible balances cannot cover the full redemption.");
+    }
+
+    [DoesNotReturn]
     private static void ThrowBusinessFailure(
         bool isConfirm,
         int statusCode,
         string title,
-        string message)
+        string message,
+        string? code = null)
     {
         if (isConfirm)
         {
-            throw new RedemptionBusinessException(statusCode, title, message);
+            throw new RedemptionBusinessException(statusCode, title, message, code);
         }
 
-        throw new AppException(statusCode, title, message);
+        throw new AppException(statusCode, title, message, code);
     }
 
     private static AppException TokenLockedException()
@@ -699,12 +725,14 @@ public sealed class RedemptionService(
     private sealed record CashierContext(Branch Branch, Provider Provider);
     private sealed record RedemptionPlanningResult(
         RedemptionAllocationPlan Plan,
-        List<UserCardBalance> Balances);
+        List<UserCardBalance> Balances,
+        bool IsRejectedOnlyByCardExpiry);
 
-    private sealed class RedemptionBusinessException(int statusCode, string title, string message)
+    private sealed class RedemptionBusinessException(int statusCode, string title, string message, string? code)
         : Exception(message)
     {
         public int StatusCode { get; } = statusCode;
         public string Title { get; } = title;
+        public string? Code { get; } = code;
     }
 }

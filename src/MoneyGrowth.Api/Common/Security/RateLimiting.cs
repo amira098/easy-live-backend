@@ -12,7 +12,8 @@ public static class RateLimitPolicies
     /// <summary>Stricter policy for anonymous authentication endpoints.</summary>
     public const string Auth = "auth";
     public const string Cashier = "cashier";
-    public const string ReportExports = "report-exports";
+    /// <summary>Per-admin limits for the dashboard and reports: strict for CSV exports, higher for JSON views.</summary>
+    public const string AdminReports = "admin-reports";
 }
 
 public sealed class RateLimitingSettings
@@ -42,6 +43,12 @@ public sealed class RateLimitingSettings
 
     [Range(1, int.MaxValue)]
     public int CashierWindowSeconds { get; set; } = 60;
+
+    [Range(1, int.MaxValue)]
+    public int ReportViewPermitLimit { get; set; } = 60;
+
+    [Range(1, int.MaxValue)]
+    public int ReportViewWindowSeconds { get; set; } = 60;
 
     [Range(1, int.MaxValue)]
     public int ReportExportPermitLimit { get; set; } = 10;
@@ -102,15 +109,22 @@ public static class RateLimitingExtensions
                             QueueLimit = 0
                         }));
 
-                options.AddPolicy(RateLimitPolicies.ReportExports, context =>
-                    RateLimitPartition.GetFixedWindowLimiter(
-                        GetAuthenticatedUserKey(context),
+                options.AddPolicy(RateLimitPolicies.AdminReports, context =>
+                {
+                    bool isExport = IsCsvExport(context);
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        (isExport ? "export:" : "view:") + GetAuthenticatedUserKey(context),
                         _ => new FixedWindowRateLimiterOptions
                         {
-                            PermitLimit = settings.ReportExportPermitLimit,
-                            Window = TimeSpan.FromSeconds(settings.ReportExportWindowSeconds),
+                            PermitLimit = isExport
+                                ? settings.ReportExportPermitLimit
+                                : settings.ReportViewPermitLimit,
+                            Window = TimeSpan.FromSeconds(isExport
+                                ? settings.ReportExportWindowSeconds
+                                : settings.ReportViewWindowSeconds),
                             QueueLimit = 0
-                        }));
+                        });
+                });
 
                 options.OnRejected = async (rejected, _) =>
                 {
@@ -143,6 +157,14 @@ public static class RateLimitingExtensions
     // Behind a reverse proxy configure ForwardedHeaders so RemoteIpAddress is the real client (see README).
     private static string GetClientKey(HttpContext context)
         => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+    // Must read "format" exactly as the report endpoints do (first value, case-insensitive), or exports could
+    // be counted as views.
+    private static bool IsCsvExport(HttpContext context)
+        => string.Equals(
+            context.Request.Query["format"].FirstOrDefault(),
+            "csv",
+            StringComparison.OrdinalIgnoreCase);
 
     private static string GetAuthenticatedUserKey(HttpContext context)
         => context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value

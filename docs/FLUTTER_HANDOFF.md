@@ -121,6 +121,7 @@ HTTP status؛ اعرض `detail` المختصر أو `code` mapping.
 | 400 | none — `Invalid password` | كلمة المرور الحالية غير صحيحة أو لا تحقق قواعد Strength |
 | 400 | none — `Invalid report query` | تصحيح فلتر التاريخ أو المعرّف أو النوع |
 | 400 | none — `QR token expired` | انتهت صلاحية QR؛ اطلب QR جديداً |
+| 400 | `CardExpired` | من Quote وConfirm: بطاقة العميل التي كانت ستغطي السلة منتهية؛ اطلب منه تجديدها أو شراء بطاقة جديدة |
 | 400 | none — `Insufficient balance` | الرصيد لا يكفي لهذا السلة |
 | 400 | none — `Active card required` | لا توجد بطاقة نشطة وغير منتهية |
 | 401 | none | سجل الدخول مرة أخرى |

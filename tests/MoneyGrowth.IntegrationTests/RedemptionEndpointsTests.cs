@@ -89,6 +89,38 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         Assert.Equal(1, await GetFailedAttemptsAsync(token.TokenId));
     }
 
+    [Theory]
+    [InlineData(100, "Card expired", "CardExpired")]
+    [InlineData(5, "Insufficient balance", null)]
+    public async Task CardExpiringAfterQrCreation_IsReportedOnlyWhenExpiryIsTheOnlyReason(
+        int balanceAmount,
+        string expectedTitle,
+        string? expectedCode)
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: balanceAmount, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            UserCard card = await db.UserCards.SingleAsync(item => item.UserId == fixture.CustomerId);
+            card.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+        }
+
+        HttpResponseMessage response = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            ConfirmRequest(token.Token, fixture.ItemId, $"expired-card-{balanceAmount}"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(expectedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal(
+            expectedCode,
+            problem.RootElement.TryGetProperty("code", out JsonElement code) ? code.GetString() : null);
+        Assert.Equal(balanceAmount, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
     [Fact]
     public async Task WrongCategoryBalance_IsNotUsableAndCountsBusinessFailure()
     {

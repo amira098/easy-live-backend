@@ -1,5 +1,6 @@
 using MoneyGrowth.Api.Auth;
 using MoneyGrowth.Api.Common.Endpoints;
+using MoneyGrowth.Api.Common.Security;
 using MoneyGrowth.Api.Common.Validation;
 
 namespace MoneyGrowth.Api.Features.AdminDashboard;
@@ -19,6 +20,7 @@ public sealed class AdminDashboardEndpoints : IEndpoint
             IAdminReportingService reports,
             CancellationToken ct) =>
             Results.Ok(await reports.GetDashboardAsync(from, to, topLimit, ct)))
+            .RequireRateLimiting(RateLimitPolicies.AdminReports)
             .WithName("GetAdminDashboard")
             .WithSummary("Get admin metrics, top lists, and outstanding liability")
             .WithDescription("Date metrics use inclusive Africa/Cairo calendar dates; liability and expiring-card metrics are current snapshots.")

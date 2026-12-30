@@ -126,9 +126,12 @@ CSV returns the complete matching report, not a page. CSV is streamed, encoded a
 with BOM, uses invariant numeric formatting, and prefixes formula-leading text cells
 (`=`, `+`, `-`, `@`, tab, or CR) with an apostrophe. Exports above
 `Reports:CsvMaxRows` (default 100,000) fail with `400`; rows are never silently truncated.
-Every accepted export attempt writes a `ReportExported` audit entry. Report endpoints
-use a per-admin rate limit configured by `RateLimiting:ReportExportPermitLimit` and
-`RateLimiting:ReportExportWindowSeconds`.
+Every accepted export attempt writes a `ReportExported` audit entry. CSV
+exports use a strict per-admin rate limit (`RateLimiting:ReportExportPermitLimit` per
+`RateLimiting:ReportExportWindowSeconds`, default 10 per 60 seconds). The dashboard, JSON
+reports, and audit log share a separate, higher per-admin limit
+(`RateLimiting:ReportViewPermitLimit` per `RateLimiting:ReportViewWindowSeconds`, default
+60 per 60 seconds). Rejected requests return `429` with `Retry-After`.
 
 ## User management
 

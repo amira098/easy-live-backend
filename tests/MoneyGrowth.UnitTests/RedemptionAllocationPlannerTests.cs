@@ -156,6 +156,66 @@ public sealed class RedemptionAllocationPlannerTests
         Assert.Equal(20m, plan.TotalAmount);
     }
 
+    [Theory]
+    [InlineData(UserCardStatus.Active)]
+    [InlineData(UserCardStatus.Expired)]
+    public void ExpiryIsTheOnlyReason_WhenExpiredCardsWouldCoverTheWholeBasket(UserCardStatus status)
+        => Assert.True(IsRejectedOnlyByExpiry(
+            20m,
+            Expired(CardPlanEntitlementKind.GoodsCredit, 15m, status),
+            Expired(CardPlanEntitlementKind.GoodsCredit, 5m, status),
+            Balance(CardPlanEntitlementKind.ServiceCredit, 100m)));
+
+    [Fact]
+    public void ExpiryIsNotTheOnlyReason_WhenExpiredCardsWouldNotCoverTheBasket()
+        => Assert.False(IsRejectedOnlyByExpiry(20m, Expired(CardPlanEntitlementKind.GoodsCredit, 19m)));
+
+    [Fact]
+    public void ExpiryIsNotTheOnlyReason_WhenALiveBalanceIsTooSmall()
+        => Assert.False(IsRejectedOnlyByExpiry(
+            20m,
+            Expired(CardPlanEntitlementKind.GoodsCredit, 100m),
+            Balance(CardPlanEntitlementKind.GoodsCredit, 5m)));
+
+    [Fact]
+    public void ExpiryIsNotTheOnlyReason_ForAnotherKindCategoryOrCancelledCard()
+        => Assert.False(IsRejectedOnlyByExpiry(
+            20m,
+            Expired(CardPlanEntitlementKind.ServiceCredit, 100m),
+            Expired(CardPlanEntitlementKind.GoodsCredit, 100m, categoryId: Guid.NewGuid()),
+            Expired(CardPlanEntitlementKind.GoodsCredit, 100m, UserCardStatus.Cancelled)));
+
+    [Fact]
+    public void ExpiryIsNotAReason_WhenThereAreNoBalancesOrTheBasketIsCovered()
+    {
+        Assert.False(IsRejectedOnlyByExpiry(20m));
+        Assert.False(IsRejectedOnlyByExpiry(
+            20m,
+            Balance(CardPlanEntitlementKind.GoodsCredit, 20m),
+            Expired(CardPlanEntitlementKind.GoodsCredit, 100m)));
+    }
+
+    private static RedemptionAvailableBalance Expired(
+        CardPlanEntitlementKind kind,
+        decimal amount,
+        UserCardStatus status = UserCardStatus.Active,
+        Guid? categoryId = null)
+        => Balance(kind, amount, categoryId, expiresAt: Now.AddDays(-1), cardStatus: status);
+
+    private static bool IsRejectedOnlyByExpiry(decimal price, params RedemptionAvailableBalance[] balances)
+    {
+        var item = new RedemptionCatalogItem(Guid.NewGuid(), CatalogItemType.Goods, "Item", price, null);
+        RedemptionItemRequest[] requested = [new RedemptionItemRequest(item.Id, 1)];
+        var catalog = new Dictionary<Guid, RedemptionCatalogItem> { [item.Id] = item };
+        return RedemptionAllocationPlanner.IsRejectedOnlyByCardExpiry(
+            RedemptionAllocationPlanner.Create(requested, catalog, balances, ProviderCategoryId, Now),
+            requested,
+            catalog,
+            balances,
+            ProviderCategoryId,
+            Now);
+    }
+
     private static RedemptionAllocationPlan Plan(
         Guid itemId,
         CatalogItemType type,

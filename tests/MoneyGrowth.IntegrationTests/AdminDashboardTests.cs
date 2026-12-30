@@ -551,6 +551,76 @@ public sealed class AdminDashboardTests
     }
 
     [Fact]
+    public async Task ReportViews_AllowThirtyQuickJsonCallsAndRejectTheSixtyFirst()
+    {
+        using var factory = new ApiFactory();
+        using HttpClient adminClient = await CreateClientAsync(factory, Roles.Admin);
+        string[] paths =
+        [
+            "/api/admin/reports/sales",
+            "/api/admin/reports/redemptions?format=json",
+            "/api/admin/reports/balances",
+            "/api/admin/reports/expiring-cards",
+            "/api/admin/reports/settlements-summary",
+            "/api/admin/dashboard"
+        ];
+
+        for (int call = 0; call < 30; call++)
+        {
+            using HttpResponseMessage response = await adminClient.GetAsync(paths[call % paths.Length]);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        for (int call = 30; call < 60; call++)
+        {
+            using HttpResponseMessage response = await adminClient.GetAsync("/api/admin/reports/balances");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        using HttpResponseMessage rejected = await adminClient.GetAsync("/api/admin/dashboard");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+    }
+
+    [Fact]
+    public async Task ReportCsv_EleventhExportIsRejectedWithRetryAfterForThatAdminOnly()
+    {
+        using var factory = new ApiFactory();
+        using HttpClient adminClient = await CreateClientAsync(factory, Roles.Admin);
+        using HttpClient otherAdminClient = await CreateClientAsync(factory, Roles.Admin);
+
+        // JSON views first, to prove that they do not consume the export limit.
+        for (int call = 0; call < 5; call++)
+        {
+            using HttpResponseMessage view = await adminClient.GetAsync("/api/admin/reports/balances");
+            Assert.Equal(HttpStatusCode.OK, view.StatusCode);
+        }
+
+        for (int call = 0; call < 10; call++)
+        {
+            using HttpResponseMessage export = await adminClient.GetAsync(
+                call % 2 == 0
+                    ? "/api/admin/reports/balances?format=csv"
+                    : "/api/admin/reports/sales?format=CSV");
+            Assert.Equal(HttpStatusCode.OK, export.StatusCode);
+        }
+
+        using HttpResponseMessage rejected =
+            await adminClient.GetAsync("/api/admin/reports/balances?format=csv");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.InRange(rejected.Headers.RetryAfter!.Delta!.Value.TotalSeconds, 1, 60);
+
+        using HttpResponseMessage viewAfterRejection =
+            await adminClient.GetAsync("/api/admin/reports/balances");
+        Assert.Equal(HttpStatusCode.OK, viewAfterRejection.StatusCode);
+        using HttpResponseMessage otherAdminExport =
+            await otherAdminClient.GetAsync("/api/admin/reports/balances?format=csv");
+        Assert.Equal(HttpStatusCode.OK, otherAdminExport.StatusCode);
+        using HttpResponseMessage otherAdminView =
+            await otherAdminClient.GetAsync("/api/admin/reports/balances");
+        Assert.Equal(HttpStatusCode.OK, otherAdminView.StatusCode);
+    }
+
+    [Fact]
     public async Task DisabledUserLosesAccessAndRefreshToken_AndLastAdminCannotBeDisabled()
     {
         using var factory = new ApiFactory();

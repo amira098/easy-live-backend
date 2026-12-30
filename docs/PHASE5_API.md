@@ -31,6 +31,21 @@ Goods items deduct only `GoodsCredit`. Service items deduct matching
 `ServiceUnits` first and then `ServiceCredit`; neither item type can consume the
 other type's credit.
 
+### Uncovered basket: `CardExpired` or insufficient balance
+
+Quote and confirm return `400 Bad Request` when the customer's balances cannot
+cover the whole basket. The problem details separate two cases:
+
+| `title` | `code` | Returned when |
+|---|---|---|
+| `Card expired` | `CardExpired` | No unexpired card can pay for any part of the basket, and the customer's expired cards would have covered all of it |
+| `Insufficient balance` | none | Every other uncovered basket, including one that the expired cards would not have covered, or that an unexpired balance could pay for in part |
+
+A card counts as expired from its `ExpiresAt`, whether or not the expiry job has
+run. Both cases count as a failed confirmation attempt. A customer whose cards
+have all expired cannot create a new QR: `POST /api/redemptions/qr` still returns
+`400` with the title `Active card required` and no `code`.
+
 ### Locked QR response
 
 Repeated failed confirmations can lock the QR token. Confirmation then returns

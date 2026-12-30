@@ -12,7 +12,7 @@ public sealed class AdminReportEndpoints : IEndpoint
     {
         RouteGroupBuilder reports = app.MapGroup("/api/admin/reports")
             .RequireAuthorization(Policies.AdminOnly)
-            .RequireRateLimiting(RateLimitPolicies.ReportExports)
+            .RequireRateLimiting(RateLimitPolicies.AdminReports)
             .WithTags("Admin Reports");
 
         reports.MapGet("/sales", async (

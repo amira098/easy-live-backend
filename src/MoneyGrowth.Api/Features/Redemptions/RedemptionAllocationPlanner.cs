@@ -134,6 +134,31 @@ public static class RedemptionAllocationPlanner
         return new RedemptionAllocationPlan(fullyCovered, totalAmount, plannedLines);
     }
 
+    /// <summary>
+    /// Whether card expiry is the only reason that <paramref name="plan"/> is not covered: no unexpired card can pay
+    /// for any part of the basket, and the customer's expired cards would have covered all of it.
+    /// </summary>
+    public static bool IsRejectedOnlyByCardExpiry(
+        RedemptionAllocationPlan plan,
+        IReadOnlyList<RedemptionItemRequest> requestedItems,
+        IReadOnlyDictionary<Guid, RedemptionCatalogItem> catalogItems,
+        IReadOnlyList<RedemptionAvailableBalance> balances,
+        Guid providerCategoryId,
+        DateTimeOffset now)
+    {
+        if (plan.IsFullyCovered || plan.Lines.Any(line => line.Allocations.Count > 0))
+        {
+            return false;
+        }
+
+        // The expiry job may not have run yet, so an expired card can still have the Active status.
+        RedemptionAvailableBalance[] balancesIgnoringExpiry = balances
+            .Where(balance => balance.CardStatus is UserCardStatus.Active or UserCardStatus.Expired)
+            .Select(balance => balance with { CardStatus = UserCardStatus.Active, CardExpiresAt = null })
+            .ToArray();
+        return Create(requestedItems, catalogItems, balancesIgnoringExpiry, providerCategoryId, now).IsFullyCovered;
+    }
+
     private static void AllocateCredit(
         CardPlanEntitlementKind kind,
         decimal requiredAmount,
