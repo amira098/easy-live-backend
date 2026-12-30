@@ -6,17 +6,34 @@
 
 Every SQL Server test uses `SqlServerFactAttribute`. When
 `RUN_SQLSERVER_TESTS` is not exactly `true` (case-insensitive), xUnit reports the
-test as skipped with the reason `Set RUN_SQLSERVER_TESTS=true to run SQL Server
-Testcontainers tests.` The test is no longer reported as a pass when it did not
-run.
+test as skipped. The test is no longer reported as a pass when it did not run.
 
-CI sets `RUN_SQLSERVER_TESTS=true`, filters for `FullyQualifiedName~SqlServer`,
-writes a TRX result, and fails if the TRX `Counters/executed` value is zero.
+The attribute also adds the xUnit trait `Category=SqlServer` to every test that
+uses it. CI sets `RUN_SQLSERVER_TESTS=true`, filters for `Category=SqlServer`,
+prints the executed test names, and fails if fewer tests executed than
+`MIN_SQLSERVER_TESTS` in `.github/workflows/ci.yml`. Raise that value when adding
+a SQL Server test.
+
+### Running without Docker
+
+Testcontainers is the default. Set `SQLSERVER_TEST_CONNECTION` to an admin
+connection string to use an existing instance instead:
+
+```powershell
+$env:RUN_SQLSERVER_TESTS = "true"
+$env:SQLSERVER_TEST_CONNECTION = "Server=localhost\SQLEXPRESS;Trusted_Connection=True;TrustServerCertificate=True"
+dotnet test tests/MoneyGrowth.IntegrationTests --filter "Category=SqlServer"
+```
+
+The login must be able to create databases and view server state. Each test
+creates a database named `MoneyGrowth_Test_<id>`, applies the real migrations, and
+drops it afterwards. If a run is killed, its databases can remain and are safe to
+drop. MARS is always disabled on the test connection, whatever the variable says.
 
 ### SQL Server concurrency tests
 
-The test project starts a SQL Server 2022 Testcontainers instance, creates a
-fresh database, and runs real EF Core migrations. `SqlServerApiFactory` points
+The test project uses a SQL Server 2022 Testcontainers instance (or the existing
+instance described above), creates a fresh database, and runs real EF Core migrations. `SqlServerApiFactory` points
 the real `WebApplicationFactory<Program>` at that database; it never calls
 `EnsureCreated`.
 
@@ -32,6 +49,12 @@ The following named tests are defined:
 8. `Phase8A2MigrationAndChangePasswordWorkOnSqlServer`
 9. `PhaseMigrationsApplyOnSqlServerAndCreateExpiryUniquenessIndex`
 10. `FixCardBalanceConcurrencyToken_PreservesExistingBalancesWithToken`
+11. `CardExpiryJob_RunsWithRetryingStrategyAndCreatesOneExpiryNotification`
+12. `CardExpiryJob_ExpiresEveryMatchingCardInOneBatchWithoutMars`
+13. `CardExpiryJob_SecondBatchChangesNothing`
+14. `CardExpiryJob_TwoParallelRunsExpireEachCardOnce`
+15. `CardExpiryJob_OverlappingInstancesExpireEachCardOnce`
+16. `WholeSystem_OperatesThroughTheHttpApi_OnSqlServer`
 
 The first seven use real HTTP endpoints, transactions, and SQL Server
 concurrency behavior. The migration tests apply migrations, verify the

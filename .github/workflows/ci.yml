@@ -39,30 +39,38 @@ jobs:
       - name: SQL Server Testcontainers tests
         env:
           RUN_SQLSERVER_TESTS: "true"
+          # The only place this minimum is stored: the number of [SqlServerFact] tests. Raise it when adding one.
+          MIN_SQLSERVER_TESTS: "16"
         shell: bash
         run: |
           result_dir="$RUNNER_TEMP/sqlserver-results"
           mkdir -p "$result_dir"
+          test_exit=0
           dotnet test tests/MoneyGrowth.IntegrationTests/MoneyGrowth.IntegrationTests.csproj \
             --no-build \
-            --filter "FullyQualifiedName~SqlServer" \
+            --filter "Category=SqlServer" \
             --logger "trx;LogFileName=sqlserver.trx" \
-            --results-directory "$result_dir"
+            --results-directory "$result_dir" || test_exit=$?
           python - "$result_dir/sqlserver.trx" <<'PY'
+          import os
           import sys
           import xml.etree.ElementTree as ET
 
-          path = sys.argv[1]
-          root = ET.parse(path).getroot()
-          counters = next(
-              element for element in root.iter()
-              if element.tag.endswith("Counters"))
-          executed = int(counters.attrib.get("executed", "0"))
-          total = int(counters.attrib.get("total", "0"))
-          print(f"SQL Server test result count: total={total}, executed={executed}")
-          if executed == 0:
-              raise SystemExit("No SQL Server tests executed.")
+          minimum = int(os.environ["MIN_SQLSERVER_TESTS"])
+          results = sorted(
+              (element.attrib["testName"], element.attrib["outcome"])
+              for element in ET.parse(sys.argv[1]).getroot().iter()
+              if element.tag.endswith("}UnitTestResult"))
+          executed = [item for item in results if item[1] != "NotExecuted"]
+          print("Executed SQL Server tests:")
+          for name, outcome in executed:
+              print(f"  {outcome}: {name}")
+          print(f"SQL Server test count: executed={len(executed)}, total={len(results)}, minimum={minimum}")
+          if len(executed) < minimum:
+              raise SystemExit(
+                  f"Only {len(executed)} SQL Server tests executed; at least {minimum} are required.")
           PY
+          exit "$test_exit"
 
       - name: Restore local tools
         run: dotnet tool restore

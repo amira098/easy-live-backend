@@ -152,7 +152,8 @@ records) is explicit, compile-checked and trivially debuggable for the size of A
 - **Integration tests:** `WebApplicationFactory<Program>` on **in-memory SQLite** with the connection kept open;
   environment `Testing`, in-memory configuration for `Jwt:Key` and very high rate limits.
 - **SQL Server tests:** **Testcontainers.MsSql** is installed and used by gated integration tests for provider-specific
-  migrations, locking/concurrency, and raw SQL behavior. Run with `RUN_SQLSERVER_TESTS=true` and Docker available.
+  migrations, locking/concurrency, and raw SQL behavior. Run with `RUN_SQLSERVER_TESTS=true` and Docker available,
+  or set `SQLSERVER_TEST_CONNECTION` to use an existing instance.
 - **Limitations:** SQLite is not SQL Server (different type mapping, no `DateTimeOffset` comparison translation, no
   SQL Server `rowversion` behavior); SQLite coverage does not replace those gated tests.
 

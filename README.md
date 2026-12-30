@@ -293,7 +293,15 @@ Check for package updates:
 dotnet list MoneyGrowth.slnx package --outdated
 ```
 
-The integration tests use in-memory SQLite, which does not reproduce every SQL Server behavior. Add SQL Server-backed integration tests when your features depend on SQL Server-specific behavior.
+Most integration tests use in-memory SQLite, which does not reproduce every SQL Server behavior. Tests marked `[SqlServerFact]` run against a real SQL Server and are skipped unless `RUN_SQLSERVER_TESTS=true`. They start a Testcontainers instance (Docker) by default. To use an existing instance instead, set `SQLSERVER_TEST_CONNECTION` to a connection string that may create databases:
+
+```powershell
+$env:RUN_SQLSERVER_TESTS = "true"
+$env:SQLSERVER_TEST_CONNECTION = "Server=localhost\SQLEXPRESS;Trusted_Connection=True;TrustServerCertificate=True"
+dotnet test tests/MoneyGrowth.IntegrationTests --filter "Category=SqlServer"
+```
+
+Each test creates its own `MoneyGrowth_Test_<id>` database and drops it afterwards. See [`docs/PHASE8A.md`](docs/PHASE8A.md).
 
 ---
 

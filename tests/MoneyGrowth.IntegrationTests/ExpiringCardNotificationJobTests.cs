@@ -1,4 +1,8 @@
+using System.Data;
+using System.Reflection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MoneyGrowth.Api.Common.BackgroundJobs;
@@ -73,6 +77,84 @@ public sealed class ExpiringCardNotificationJobTests
         Assert.Equal(1, await verifyDb.Notifications.CountAsync(notification =>
             notification.UserId == userId &&
             notification.Type == NotificationType.CardExpired));
+    }
+
+    [SqlServerFact]
+    public async Task CardExpiryJob_ExpiresEveryMatchingCardInOneBatchWithoutMars()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        Guid[] cardIds = await AddExpiredSqlServerCardsAsync(factory, 3);
+        CardExpiryJob job = factory.Services.GetRequiredService<CardExpiryJob>();
+
+        int marked = await job.ProcessBatchAsync();
+
+        Assert.Equal(3, marked);
+        await AssertExpiredExactlyOnceAsync(factory, cardIds);
+    }
+
+    [SqlServerFact]
+    public async Task CardExpiryJob_SecondBatchChangesNothing()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        Guid[] cardIds = await AddExpiredSqlServerCardsAsync(factory, 3);
+        CardExpiryJob job = factory.Services.GetRequiredService<CardExpiryJob>();
+
+        Assert.Equal(3, await job.ProcessBatchAsync());
+        Assert.Equal(0, await job.ProcessBatchAsync());
+
+        await AssertExpiredExactlyOnceAsync(factory, cardIds);
+    }
+
+    [SqlServerFact]
+    public async Task CardExpiryJob_TwoParallelRunsExpireEachCardOnce()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        Guid[] cardIds = await AddExpiredSqlServerCardsAsync(factory, 3);
+        CardExpiryJob job = factory.Services.GetRequiredService<CardExpiryJob>();
+
+        int[] marked = await Task.WhenAll(
+            Task.Run(() => job.ProcessBatchAsync()),
+            Task.Run(() => job.ProcessBatchAsync()));
+
+        Assert.Equal(3, marked.Sum());
+        await AssertExpiredExactlyOnceAsync(factory, cardIds);
+    }
+
+    /// <summary>
+    /// The job's in-process lock serializes runs inside one process. This test plays a second API instance: it runs
+    /// the job's SQL Server batch outside that lock and holds the transaction open until the real job is blocked.
+    /// </summary>
+    [SqlServerFact]
+    public async Task CardExpiryJob_OverlappingInstancesExpireEachCardOnce()
+    {
+        await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
+        using var factory = new SqlServerApiFactory(database.ConnectionString);
+        Guid[] cardIds = await AddExpiredSqlServerCardsAsync(factory, 3);
+        CardExpiryJob job = factory.Services.GetRequiredService<CardExpiryJob>();
+        MethodInfo processBatch = typeof(CardExpiryJob).GetMethod(
+            "ProcessSqlServerBatchAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        using IServiceScope otherInstance = factory.Services.CreateScope();
+        AppDbContext otherDb = otherInstance.ServiceProvider.GetRequiredService<AppDbContext>();
+        Task<int>? realRun = null;
+        int otherMarked = await otherDb.ExecuteInExecutionStrategyTransactionAsync(async () =>
+        {
+            (int markedCount, _) = await (Task<(int MarkedCount, int NotificationCount)>)processBatch.Invoke(
+                job,
+                [otherDb, DateTimeOffset.UtcNow, CancellationToken.None])!;
+            realRun = Task.Run(() => job.ProcessBatchAsync());
+            await WaitForBlockedSessionAsync(database.ConnectionString);
+            Assert.False(realRun.IsCompleted);
+            return markedCount;
+        }, CancellationToken.None, IsolationLevel.ReadCommitted);
+
+        Assert.Equal(3, otherMarked);
+        Assert.Equal(0, await realRun!);
+        await AssertExpiredExactlyOnceAsync(factory, cardIds);
     }
 
     [Fact]
@@ -410,8 +492,68 @@ public sealed class ExpiringCardNotificationJobTests
         Assert.True(await db.Notifications.AsNoTracking().AnyAsync(item => item.Id == recentRead.Id));
     }
 
+    private static async Task<Guid[]> AddExpiredSqlServerCardsAsync(
+        SqlServerApiFactory factory,
+        int count)
+    {
+        var cardIds = new List<Guid>();
+        for (int index = 0; index < count; index++)
+        {
+            cardIds.Add(await AddCardAsync(
+                factory,
+                TimeProvider.System,
+                UserCardStatus.Active,
+                10m,
+                DateTimeOffset.UtcNow.AddMinutes(-5)));
+        }
+
+        return cardIds.ToArray();
+    }
+
+    private static async Task AssertExpiredExactlyOnceAsync(
+        SqlServerApiFactory factory,
+        Guid[] cardIds)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        List<UserCard> cards = await db.UserCards.AsNoTracking().ToListAsync();
+        Assert.Equal(cardIds.Order(), cards.Select(card => card.Id).Order());
+        Assert.All(cards, card => Assert.Equal(UserCardStatus.Expired, card.Status));
+
+        List<Notification> notifications = await db.Notifications
+            .AsNoTracking()
+            .Where(item => item.Type == NotificationType.CardExpired)
+            .ToListAsync();
+        Assert.Equal(cardIds.Length, notifications.Count);
+        Assert.All(cards, card => Assert.Single(
+            notifications,
+            item => item.UserId == card.UserId &&
+                item.DataJson.Contains(card.Id.ToString(), StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static async Task WaitForBlockedSessionAsync(string connectionString)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using SqlCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM sys.dm_exec_requests " +
+            "WHERE database_id = DB_ID() AND blocking_session_id <> 0;";
+        for (int attempt = 0; attempt < 200; attempt++)
+        {
+            if ((int)(await command.ExecuteScalarAsync())! > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        Assert.Fail("The second run never blocked on the first run's uncommitted update.");
+    }
+
     private static async Task<Guid> AddCardAsync(
-        ApiFactory factory,
+        WebApplicationFactory<Program> factory,
         TimeProvider clock,
         UserCardStatus status,
         decimal remainingAmount,

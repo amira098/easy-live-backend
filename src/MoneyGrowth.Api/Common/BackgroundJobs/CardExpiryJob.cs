@@ -99,15 +99,19 @@ public sealed class CardExpiryJob(
         AddParameter(command, "@ActiveStatus", nameof(UserCardStatus.Active), DbType.String);
         AddParameter(command, "@Now", now, DbType.DateTimeOffset);
 
-        var notifications = new List<Notification>();
-        await using DbDataReader reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        // Without MARS the connection allows one active reader, so close it before SaveChanges runs a command.
+        var expiredCards = new List<(Guid CardId, Guid UserId)>();
+        await using (DbDataReader reader = await command.ExecuteReaderAsync(ct))
         {
-            Guid cardId = reader.GetGuid(0);
-            Guid userId = reader.GetGuid(1);
-            notifications.Add(NotificationFactory.CardExpired(userId, cardId, now));
+            while (await reader.ReadAsync(ct))
+            {
+                expiredCards.Add((reader.GetGuid(0), reader.GetGuid(1)));
+            }
         }
 
+        List<Notification> notifications = expiredCards
+            .Select(card => NotificationFactory.CardExpired(card.UserId, card.CardId, now))
+            .ToList();
         db.Notifications.AddRange(notifications);
         await db.SaveChangesAsync(ct);
         return (notifications.Count, notifications.Count);

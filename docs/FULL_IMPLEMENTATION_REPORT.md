@@ -519,7 +519,7 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 
 ```powershell
 $env:RUN_SQLSERVER_TESTS = 'true'
-dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.csproj --filter "FullyQualifiedName~SqlServer"
+dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.csproj --filter "Category=SqlServer"
 ```
 
 لتشغيل Compose محلياً، زوّد `MSSQL_SA_PASSWORD` و`JWT_KEY` في بيئة PowerShell ثم:

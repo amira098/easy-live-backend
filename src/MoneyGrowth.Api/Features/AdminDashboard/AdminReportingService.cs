@@ -718,8 +718,6 @@ public sealed class AdminReportingService(
         }
 
         await foreach (SettlementSummaryReportRow row in SettlementSummaryQuery(range, providerId, status)
-            .OrderBy(item => item.ProviderName)
-            .ThenBy(item => item.Status)
             .AsAsyncEnumerable()
             .WithCancellation(ct))
         {
@@ -736,8 +734,6 @@ public sealed class AdminReportingService(
         if (!IsSqlite)
         {
             return await SettlementSummaryQuery(range, providerId, status)
-                .OrderBy(row => row.ProviderName)
-                .ThenBy(row => row.Status)
                 .ToListAsync(ct);
         }
 
@@ -795,15 +791,17 @@ public sealed class AdminReportingService(
         ReportDateRange range,
         CancellationToken ct)
     {
-        IQueryable<PendingCardEvent> query = db.UserCards.AsNoTracking()
-            .Where(card => card.Status == UserCardStatus.PendingPayment)
-            .Select(card => new PendingCardEvent(card.PurchasedAt, card.PricePaid));
+        IQueryable<UserCard> cards = db.UserCards.AsNoTracking()
+            .Where(card => card.Status == UserCardStatus.PendingPayment);
         if (!IsSqlite)
         {
-            query = query.Where(card =>
+            cards = cards.Where(card =>
                 card.PurchasedAt >= range.UtcPeriod.Start &&
                 card.PurchasedAt < range.UtcPeriod.End);
         }
+
+        IQueryable<PendingCardEvent> query = cards
+            .Select(card => new PendingCardEvent(card.PurchasedAt, card.PricePaid));
 
         int count = 0;
         decimal amount = 0m;
@@ -881,8 +879,8 @@ public sealed class AdminReportingService(
         ReportDateRange range,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        IQueryable<SaleEvent> baseQuery =
-            from card in db.UserCards.AsNoTracking()
+        IQueryable<SaleEvent> BuildQuery(IQueryable<UserCard> cards) =>
+            from card in cards
             join category in db.Categories.AsNoTracking()
                 on card.CategoryId equals (Guid?)category.Id into categoryRows
             from category in categoryRows.DefaultIfEmpty()
@@ -902,13 +900,15 @@ public sealed class AdminReportingService(
         for (DateOnly day = range.From; day <= range.To; day = day.AddDays(1))
         {
             UtcPeriod dayPeriod = CairoPeriodResolver.GetCalendarDays(day, 1);
-            IQueryable<SaleEvent> query = baseQuery;
+            IQueryable<UserCard> dayCards = db.UserCards.AsNoTracking();
             if (!IsSqlite)
             {
-                query = query.Where(item =>
+                dayCards = dayCards.Where(item =>
                     item.ActivatedAt >= dayPeriod.Start &&
                     item.ActivatedAt < dayPeriod.End);
             }
+
+            IQueryable<SaleEvent> query = BuildQuery(dayCards);
 
             var aggregates = new Dictionary<SalesGroupKey, (int Count, decimal Revenue)>();
             await foreach (SaleEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
@@ -984,8 +984,8 @@ public sealed class AdminReportingService(
             redemptionQuery = redemptionQuery.Where(redemption => redemption.Status == selectedStatus);
         }
 
-        IQueryable<RedemptionEvent> baseQuery =
-            from redemption in redemptionQuery
+        IQueryable<RedemptionEvent> BuildQuery(IQueryable<Redemption> redemptions) =>
+            from redemption in redemptions
             join provider in db.Providers.AsNoTracking() on redemption.ProviderId equals provider.Id
             join branch in db.Branches.AsNoTracking() on redemption.BranchId equals branch.Id
             join category in db.Categories.AsNoTracking() on provider.CategoryId equals category.Id
@@ -1005,13 +1005,15 @@ public sealed class AdminReportingService(
         for (DateOnly day = range.From; day <= range.To; day = day.AddDays(1))
         {
             UtcPeriod dayPeriod = CairoPeriodResolver.GetCalendarDays(day, 1);
-            IQueryable<RedemptionEvent> query = baseQuery;
+            IQueryable<Redemption> dayRedemptions = redemptionQuery;
             if (!IsSqlite)
             {
-                query = query.Where(item =>
+                dayRedemptions = dayRedemptions.Where(item =>
                     item.CreatedAt >= dayPeriod.Start &&
                     item.CreatedAt < dayPeriod.End);
             }
+
+            IQueryable<RedemptionEvent> query = BuildQuery(dayRedemptions);
 
             var aggregates = new Dictionary<RedemptionGroupKey, (int Count, decimal Value)>();
             await foreach (RedemptionEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
@@ -1065,9 +1067,34 @@ public sealed class AdminReportingService(
         DateTimeOffset now,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        IQueryable<UserCardBalance> balances = db.UserCardBalances.AsNoTracking();
+        IQueryable<UserCard> cards = db.UserCards.AsNoTracking();
+        if (filters.Kind is { } kind)
+        {
+            balances = balances.Where(item => item.Kind == kind);
+        }
+
+        if (filters.CategoryId is { } categoryId)
+        {
+            balances = balances.Where(item => item.CategoryId == categoryId);
+        }
+
+        if (filters.MinAmount is { } minAmount)
+        {
+            balances = balances.Where(item => item.RemainingAmount >= minAmount);
+        }
+
+        if (range is { } queryRange && !IsSqlite)
+        {
+            cards = cards.Where(item =>
+                item.ActivatedAt != null &&
+                item.ActivatedAt >= queryRange.UtcPeriod.Start &&
+                item.ActivatedAt < queryRange.UtcPeriod.End);
+        }
+
         IQueryable<BalanceEvent> query =
-            from balance in db.UserCardBalances.AsNoTracking()
-            join card in db.UserCards.AsNoTracking() on balance.UserCardId equals card.Id
+            from balance in balances
+            join card in cards on balance.UserCardId equals card.Id
             join user in db.Users.AsNoTracking() on card.UserId equals user.Id
             join category in db.Categories.AsNoTracking()
                 on balance.CategoryId equals (Guid?)category.Id into categories
@@ -1091,29 +1118,6 @@ public sealed class AdminReportingService(
                 card.ExpiresAt,
                 card.ActivatedAt,
                 card.Status);
-
-        if (filters.Kind is { } kind)
-        {
-            query = query.Where(item => item.Kind == kind);
-        }
-
-        if (filters.CategoryId is { } categoryId)
-        {
-            query = query.Where(item => item.CategoryId == categoryId);
-        }
-
-        if (filters.MinAmount is { } minAmount)
-        {
-            query = query.Where(item => item.RemainingAmount >= minAmount);
-        }
-
-        if (range is { } queryRange && !IsSqlite)
-        {
-            query = query.Where(item =>
-                item.ActivatedAt != null &&
-                item.ActivatedAt >= queryRange.UtcPeriod.Start &&
-                item.ActivatedAt < queryRange.UtcPeriod.End);
-        }
 
         await foreach (BalanceEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
         {
@@ -1270,6 +1274,7 @@ public sealed class AdminReportingService(
                    settlement.Status
                }
             into grouped
+               orderby grouped.Key.Name, grouped.Key.Status
                select new SettlementSummaryReportRow(
                    grouped.Key.ProviderId,
                    grouped.Key.Name,
