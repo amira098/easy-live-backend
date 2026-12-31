@@ -237,6 +237,7 @@ public sealed class UserCardEndpoints : IEndpoint
                 serviceCards,
                 serviceUnits));
         })
+            .WithTags("Wallet")
             .WithName("GetMyWalletSummary")
             .WithSummary("Get the authenticated user's wallet balances")
             .WithDescription("Returns eligible goods and service credit separately, with service units grouped by service code and category.")
@@ -300,6 +301,7 @@ public sealed class UserCardEndpoints : IEndpoint
                 normalizedSize,
                 totalCount));
         })
+            .WithTags("Wallet")
             .WithName("GetMyWalletTransactions")
             .WithSummary("List wallet ledger transactions")
             .WithDescription("Returns the authenticated user's ledger entries, optionally filtered by card and time.")

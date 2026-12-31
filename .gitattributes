@@ -1,0 +1,8 @@
+* text=auto
+
+# Shell scripts must keep LF: they run on Linux and macOS even when checked out on Windows.
+*.sh text eol=lf
+
+# Windows scripts are CRLF everywhere, as in .editorconfig.
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

@@ -317,14 +317,18 @@ public sealed class AccountSecurityTests
     [Fact]
     public async Task ResetPassword_ExpiredTokenIsRejected()
     {
+        TimeSpan tokenLifespan = TimeSpan.FromMinutes(5);
+        var clock = new MutableTimeProvider(DateTimeOffset.UtcNow);
         var sender = new CapturingEmailSender();
         using var factory = new ApiFactory();
         factory.ConfigureTestSettings(
+            timeProvider: clock,
+            authDelay: new CapturingAuthDelay(),
             passwordResetEnabled: true,
             emailSender: sender,
             authPermitLimit: 1000,
             accountSecurityPermitLimit: 1000,
-            passwordResetTokenLifespan: TimeSpan.FromSeconds(1));
+            passwordResetTokenLifespan: tokenLifespan);
         string email = NewEmail();
         await CreateUserAsync(factory, email, Password);
         using HttpClient client = factory.CreateClient();
@@ -333,7 +337,7 @@ public sealed class AccountSecurityTests
             "/api/auth/forgot-password",
             new ForgotPasswordRequest(email));
         string token = ExtractToken(Assert.Single(sender.Messages).TextBody);
-        await Task.Delay(TimeSpan.FromSeconds(2));
+        clock.Advance(tokenLifespan + TimeSpan.FromSeconds(1));
 
         HttpResponseMessage response = await client.PostAsJsonAsync(
             "/api/auth/reset-password",

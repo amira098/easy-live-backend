@@ -635,11 +635,4 @@ public sealed class ExpiringCardNotificationJobTests
             ReadAt = isRead ? createdAt : null,
             CreatedAt = createdAt
         };
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan amount) => _now = _now.Add(amount);
-    }
 }

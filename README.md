@@ -1,326 +1,166 @@
-# MoneyGrowth — ASP.NET Core Web API
+# MoneyGrowth backend
 
-A reusable **.NET 10 Web API starter template** with common API infrastructure already set up.
+MoneyGrowth is the backend of a prepaid-card super-app. Customers buy cards that hold goods credit, service credit
+and service units (for example 50 washes), then spend them at partner providers by showing a QR code to the cashier.
+The API serves four audiences: the customer app, the cashier app, the provider portal and the admin dashboard.
 
-Use it to start new backend projects without rebuilding the same foundation every time.
+It covers the provider catalog, card plans, wallet and ledger, QR redemptions, provider settlements and reversals,
+reports, notifications and audit. Cards are activated by an administrator: there is no payment gateway yet, and email
+and push delivery are not connected either. See the open items in
+[FULL_IMPLEMENTATION_REPORT.md](docs/FULL_IMPLEMENTATION_REPORT.md).
 
-## What's Included?
+## Architecture
 
-| Feature | What it does |
-|---|---|
-| Authentication | Register, login, JWT access tokens, and refresh tokens |
-| Validation | Validate incoming requests |
-| Error handling | Return consistent API error responses |
-| Database | Entity Framework Core with SQL Server |
-| Logging | Structured logging with Serilog |
-| Security | Authorization, rate limiting, security headers, and CORS configuration |
-| Pagination | Reusable paginated responses |
-| Testing | Unit tests and integration tests |
-| API documentation | OpenAPI documentation |
-| Setup scripts | Automate the initial setup |
+One ASP.NET Core Minimal API project on .NET 10, with EF Core and SQL Server.
 
-The solution includes automated unit and integration tests. Run the build and test commands below before adopting it for a deployment.
+- **Vertical slices.** Each folder in `src/MoneyGrowth.Api/Features` holds the endpoints, contracts, validators and
+  services of one feature: `Catalog`, `CardPlans`, `Cards`, `Redemptions`, `Settlements`, `Staff`, `AdminDashboard`,
+  `Notifications`.
+- **Auto-registered endpoints.** Every `IEndpoint` class is found by an assembly scan, and so is every FluentValidation
+  validator. A new feature does not touch the endpoint mapping in `Program.cs`.
+- **Secure by default.** Every route needs a JWT unless it calls `AllowAnonymous()`. The policies are `AdminOnly`,
+  `ProviderOnly`, `CashierOnly` and `ProviderOrAdmin`.
+- **Shared code.** `Auth` (Identity, JWT, refresh tokens), `Common` (errors, validation, paging, rate limits, background
+  jobs), `Domain` (entities), `Persistence` (`AppDbContext`, configurations, migrations) and `Payments`.
 
-See [`docs/package-decisions.md`](docs/package-decisions.md) for package choices and [`docs/PHASE8B.md`](docs/PHASE8B.md) for notifications, observability, and deployment operations.
+## Run locally
 
----
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and a SQL Server instance. The commands
+below are for PowerShell, from the repository root.
 
-## 1. Requirements
+### 1. Configure user-secrets
 
-Before you start, install:
+`user-secrets set` replaces an existing value, so check what you already have first. This prints the values:
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Git
-- SQL Server, or a SQL Server container if you're using macOS or Linux
-
-**Note:** Use the included Docker Compose setup for local SQL Server on any Docker-supported OS. Development connection settings should be kept in User Secrets or environment variables.
-
----
-
-## 2. Run the Project
-
-Choose the command for your operating system.
-
-| Operating system | Command |
-|---|---|
-| Windows PowerShell | `.\setup.ps1` |
-| Windows CMD | `setup.cmd` |
-| macOS / Linux | `./setup.sh` |
-
-On macOS or Linux, make the script executable first if needed:
-
-```bash
-chmod +x setup.sh
-./setup.sh
+```powershell
+dotnet user-secrets list --project src/MoneyGrowth.Api
 ```
 
-### Run with Docker Compose
+Then set what is missing:
 
-Set `MSSQL_SA_PASSWORD` and `JWT_KEY` in the environment, then run:
+```powershell
+# Random JWT signing key
+$bytes = New-Object byte[] 64
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+dotnet user-secrets set "Jwt:Key" ([Convert]::ToBase64String($bytes)) --project src/MoneyGrowth.Api
 
-```bash
-docker compose up --build
+# First administrator: at least 8 characters, with an uppercase letter, a lowercase letter and a digit
+dotnet user-secrets set "Seed:AdminEmail" "<admin-email>" --project src/MoneyGrowth.Api
+dotnet user-secrets set "Seed:AdminPassword" "<admin-password>" --project src/MoneyGrowth.Api
+
+# Example for a local SQLEXPRESS instance; use your own server name
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Server=localhost\SQLEXPRESS;Database=MoneyGrowth;Trusted_Connection=True;TrustServerCertificate=True" --project src/MoneyGrowth.Api
 ```
 
-The API is available at **http://localhost:8080**. This compose setup is for local
-development only; see [`docs/PHASE8B.md`](docs/PHASE8B.md) before deploying.
+`TrustServerCertificate=True` is for local use only; Production refuses to start with it. All settings are in
+[CONFIGURATION.md](docs/CONFIGURATION.md).
 
-The setup script automatically:
+### 2. Apply the migrations
 
-1. Checks the .NET SDK version.
-2. Restores local tools and NuGet packages.
-3. Builds the solution.
-4. Generates a JWT signing key in User Secrets if needed.
-5. Creates the initial database migration when missing.
-6. Runs the tests.
-7. Prints the next steps.
-
-The script can be run again without intentionally repeating completed setup steps.
-
-### Configure SQL Server on macOS or Linux
-
-Set your SQL Server connection string:
-
-```bash
-dotnet user-secrets set \
-  "ConnectionStrings:DefaultConnection" \
-  "<your-connection-string>" \
-  --project src/MoneyGrowth.Api
+```powershell
+dotnet run --project src/MoneyGrowth.Api --launch-profile http -- --migrate
 ```
 
-Replace `<your-connection-string>` with your actual connection string.
+This creates the database if needed, applies the migrations and exits. `--migrate` must be the first argument after
+`--`. In Development, a normal start also applies pending migrations and creates the roles and the administrator.
+Production does neither by default; deployments run `dotnet MoneyGrowth.Api.dll --migrate` as their own step, described
+in [PHASE8B.md](docs/PHASE8B.md).
 
-### Start the API
+### 3. Start the API
 
-```bash
+```powershell
 dotnet run --project src/MoneyGrowth.Api --launch-profile http
 ```
 
-Open the API documentation:
+Swagger is at <http://localhost:5080/swagger>, in Development only. To call protected routes, copy the access token from
+`POST /api/auth/login` into **Authorize**. [requests.http](requests.http) has ready-made authentication calls.
 
-**http://localhost:5080/swagger**
+### Setup scripts
 
----
+- `setup.ps1` (or `setup.cmd`) restores, builds and tests, then prints the steps above. It never reads or changes
+  configuration. `-SkipTests` skips the tests.
+- `setup.sh` does the same on Linux and macOS, and also creates `Jwt:Key` in user-secrets when it is missing.
 
-## 3. Project Structure
+### Docker Compose
 
-You don't need to understand every file before getting started.
+`docker compose up --build` starts SQL Server and the API at <http://localhost:8080>. Set `MSSQL_SA_PASSWORD` and
+`JWT_KEY` in your environment first. This setup is for local development only and does not create an administrator.
 
-```text
-MoneyGrowth/
-├── src/
-│   └── MoneyGrowth.Api/
-│       ├── Auth/          # Registration, login, tokens
-│       ├── Common/        # Validation, errors, security, pagination
-│       ├── Domain/        # Core entities and user models
-│       ├── Persistence/   # Database, configurations, migrations
-│       └── Features/      # Add your application features here
-│
-├── tests/
-│   ├── MoneyGrowth.UnitTests/
-│   └── MoneyGrowth.IntegrationTests/
-│
-├── docs/                  # Guides and package decisions
-├── setup.sh               # macOS / Linux setup
-├── setup.ps1              # Windows PowerShell setup
-├── setup.cmd              # Windows CMD setup
-└── MoneyGrowth.slnx
+## Tests
+
+```powershell
+# Unit tests
+dotnet test tests/MoneyGrowth.UnitTests
+
+# Integration tests: the real API on in-memory SQLite. SQL Server tests show as skipped.
+dotnet test tests/MoneyGrowth.IntegrationTests
 ```
 
-### Where should your code go?
-
-- **Features/** — products, orders, profiles, and other business features.
-- **Domain/** — entities and core business models.
-- **Persistence/** — database configuration and migrations.
-- **Common/** — reusable infrastructure shared across features.
-- **Auth/** — authentication and token management.
-- **tests/** — automated tests.
-
----
-
-## 4. Add Your First Feature
-
-For example, let's add a `Products` API.
-
-The feature will support:
-
-- Creating a product.
-- Listing products with pagination.
-- Deleting a product.
-
-### Step 1: Create the entity
-
-Add a `Product.cs` file under `Domain/`:
-
-```csharp
-public class Product : BaseEntity
-{
-    public string Name { get; set; } = string.Empty;
-    public decimal Price { get; set; }
-}
-```
-
-### Step 2: Register the entity in the database
-
-Add the following property to `AppDbContext`:
-
-```csharp
-public DbSet<Product> Products => Set<Product>();
-```
-
-Create a configuration for the entity and define its database constraints.
-
-### Step 3: Create a migration
-
-```bash
-dotnet ef migrations add AddProducts \
-  --project src/MoneyGrowth.Api \
-  --output-dir Persistence/Migrations
-```
-
-Ensure the correct Development connection string is configured before applying migrations or running the application.
-
-### Step 4: Create the API endpoints
-
-Create a feature folder:
-
-```text
-Features/
-└── Products/
-    ├── ProductEndpoints.cs
-    ├── CreateProductRequest.cs
-    ├── CreateProductRequestValidator.cs
-    └── ProductResponse.cs
-```
-
-Implement your endpoints, request validation, and response models.
-
-The starter kit discovers endpoint implementations and validators automatically, so you shouldn't need to modify `Program.cs` for a normal feature.
-
-For a complete working example, see [`docs/ADDING_FEATURES.md`](docs/ADDING_FEATURES.md).
-
----
-
-## 5. Authentication Endpoints
-
-The template includes these authentication endpoints:
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| POST | `/api/auth/register` | Create an account |
-| POST | `/api/auth/login` | Sign in and receive tokens |
-| POST | `/api/auth/refresh` | Refresh tokens |
-| POST | `/api/auth/logout` | Revoke a refresh token |
-| GET | `/api/auth/me` | Get the current user |
-
-Most endpoints require authentication by default. Registration, login, refresh, logout, and health checks are configured as exceptions.
-
-Use `requests.http` to test the authentication flow.
-
-**Note:** Swagger's Authorize button is not configured for the current authentication flow. See `docs/package-decisions.md` for details.
-
----
-
-## 6. Security Basics
-
-Before deploying the API:
-
-- **JWT key:** Configure a strong signing key using environment variables or a secret store. Never commit secrets.
-- **Database:** Use a production-ready SQL Server connection string and restrict database access.
-- **CORS:** Add only the frontend origins that should access your API.
-- **Authorization:** Apply the correct authorization policies to protected endpoints.
-- **Admin account:** Configure the required production bootstrap admin credentials securely; never commit them.
-- **Database migrations:** Run production migrations through your deployment process rather than automatically at application startup.
-- **Reverse proxy:** Configure trusted forwarded headers if deploying behind a proxy or load balancer.
-- **Rate limiting:** Review the limits for general requests and authentication endpoints.
-
-See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) and [`docs/PHASE8B.md`](docs/PHASE8B.md) for configuration and deployment guidance.
-
----
-
-## 7. Configuration
-
-The application uses configuration settings to control its behavior.
-
-| Setting | Purpose |
-|---|---|
-| `ConnectionStrings:DefaultConnection` | SQL Server connection |
-| `Jwt:Key` | JWT signing key |
-| `Jwt:Issuer` | Token issuer |
-| `Jwt:Audience` | Intended token audience |
-| `Jwt:AccessTokenMinutes` | Access token lifetime |
-| `Jwt:RefreshTokenDays` | Refresh token lifetime |
-| `Cors:AllowedOrigins` | Allowed frontend origins |
-| `RateLimiting:*` | Request rate limits |
-| `Database:MigrateOnStartup` | Apply migrations on startup |
-| `Database:SeedOnStartup` | Seed roles and optional admin |
-| `Seed:AdminEmail` | Optional admin email |
-| `Seed:AdminPassword` | Optional admin password |
-
-For exact defaults, environment variable names, and examples, see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
-
----
-
-## 8. Run Tests and Check Dependencies
-
-Restore packages:
-
-```bash
-dotnet restore MoneyGrowth.slnx
-```
-
-Build the solution:
-
-```bash
-dotnet build MoneyGrowth.slnx --no-restore
-```
-
-Run tests:
-
-```bash
-dotnet test MoneyGrowth.slnx --no-build
-```
-
-Check vulnerable packages:
-
-```bash
-dotnet list MoneyGrowth.slnx package --vulnerable --include-transitive
-```
-
-Check for package updates:
-
-```bash
-dotnet list MoneyGrowth.slnx package --outdated
-```
-
-Most integration tests use in-memory SQLite, which does not reproduce every SQL Server behavior. Tests marked `[SqlServerFact]` run against a real SQL Server and are skipped unless `RUN_SQLSERVER_TESTS=true`. They start a Testcontainers instance (Docker) by default. To use an existing instance instead, set `SQLSERVER_TEST_CONNECTION` to a connection string that may create databases:
+SQLite does not reproduce SQL Server locking, migrations or query translation, so those have their own tests. They run
+only when `RUN_SQLSERVER_TESTS` is `true`:
 
 ```powershell
 $env:RUN_SQLSERVER_TESTS = "true"
+
+# Existing instance. Leave this unset to start a Testcontainers instance instead, which needs Docker.
 $env:SQLSERVER_TEST_CONNECTION = "Server=localhost\SQLEXPRESS;Trusted_Connection=True;TrustServerCertificate=True"
+
 dotnet test tests/MoneyGrowth.IntegrationTests --filter "Category=SqlServer"
 ```
 
-Each test creates its own `MoneyGrowth_Test_<id>` database and drops it afterwards. See [`docs/PHASE8A.md`](docs/PHASE8A.md).
+The login must be able to create databases. Each test creates its own `MoneyGrowth_Test_<id>` database and drops it
+afterwards. [PHASE8A.md](docs/PHASE8A.md) has the details, including `LARGE_DATA_TEST_SCALE` for machines with little
+memory.
 
----
+## CI
 
-## 9. Documentation
+[ci.yml](.github/workflows/ci.yml) runs on every push and pull request. In order, it:
 
-| Document | What you'll find |
+1. restores and fails on any known NuGet vulnerability;
+2. builds with warnings as errors;
+3. runs the unit tests, then the integration tests on SQLite;
+4. runs the SQL Server tests on Testcontainers, and fails if fewer than `MIN_SQLSERVER_TESTS` (currently 28) executed.
+   Raise that number in `ci.yml` whenever you add a `[SqlServerFact]` test;
+5. fails if the EF Core model has changes without a migration.
+
+To check the last point locally:
+
+```powershell
+dotnet tool restore
+dotnet ef migrations has-pending-model-changes --project src/MoneyGrowth.Api
+```
+
+## Before deploying
+
+Production validates its settings at startup and needs a strong `Jwt__Key`, an encrypted SQL Server connection and
+administrator credentials, all from a secret store. Behind a reverse proxy, set `ForwardedHeaders__KnownProxies__0`,
+because the per-IP rate limits otherwise see the proxy as the client. Follow [CONFIGURATION.md](docs/CONFIGURATION.md)
+and the runbook in [PHASE8B.md](docs/PHASE8B.md).
+
+## Documentation
+
+Some documents are in Arabic, marked (AR).
+
+| Document | Contents |
 |---|---|
-| `docs/API_SUMMARY.md` | Final API routes grouped by app audience |
-| `docs/PHASE8B.md` | Notifications, health, migration/deployment runbook, limitations |
-| `docs/CONFIGURATION.md` | Settings, environment variables, and local compose setup |
-| `docs/PHASE7_API.md` | Dashboard/report query semantics |
-| `docs/package-decisions.md` | NuGet package choices and rationale |
+| [API_SUMMARY.md](docs/API_SUMMARY.md) | All routes by audience, paging rules, query indexes |
+| [openapi.json](docs/openapi.json) | OpenAPI document exported from the application |
+| [FLUTTER_HANDOFF.md](docs/FLUTTER_HANDOFF.md) | Contract for the customer and cashier app teams (AR) |
+| [CONFIGURATION.md](docs/CONFIGURATION.md) | Settings, environment variables, Docker Compose values |
+| [ACCEPTANCE_TESTS.md](docs/ACCEPTANCE_TESTS.md) | The 15 acceptance groups and the assertions behind each |
+| [FULL_IMPLEMENTATION_REPORT.md](docs/FULL_IMPLEMENTATION_REPORT.md) | Full state of the system: domain, rules, security, tests, open items (AR) |
+| [STRUCTURE_REPORT.md](docs/STRUCTURE_REPORT.md) | Overview of the code structure (AR) |
+| [package-decisions.md](docs/package-decisions.md) | Why each NuGet package is used or was rejected |
 
----
-
-## Before Using This Template in Production
-
-This template provides a starting point, not a guarantee of production readiness.
-
-Build the solution, run the tests, verify the database configuration, review authentication and authorization, and complete the deployment security checklist before using it in a real application.
-#   e a s y - l i v e - b a c k e n d  
- 
+| Phase | Contents |
+|---|---|
+| [Phase 1](docs/PHASE1_API.md) | Categories, providers, branches, staff assignment |
+| [Phase 2](docs/PHASE2_API.md) | Provider catalog items |
+| [Phase 3](docs/PHASE3_API.md) | Card plan groups, plans, entitlements |
+| [Phase 4](docs/PHASE4_API.md) | Card purchase, wallet, ledger |
+| [Phase 5](docs/PHASE5_API.md) ([requests](docs/PHASE5_API.http)) | QR redemption, idempotency keys, locked QR codes |
+| [Phase 6](docs/PHASE6_API.md) ([requests](docs/PHASE6_API.http)) | Provider portal, settlements, reversals |
+| [Phase 7](docs/PHASE7_API.md) ([requests](docs/PHASE7_API.http)) | Admin dashboard, reports, users, audit |
+| [Phase 8A](docs/PHASE8A.md) | SQL Server concurrency and tests, card expiry, account security |
+| [Phase 8B](docs/PHASE8B.md) | Notifications, observability, deployment runbook |
+| [Phase 8C](docs/PHASE8C_API.md) | Staff accounts |

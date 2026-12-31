@@ -1,14 +1,14 @@
 # تقرير التنفيذ الكامل لـ MoneyGrowth Backend
 
-> يصف هذا التقرير شجرة العمل بعد إصلاحات التحقق المطلوبة، بما فيها تغييرات Phase 8A-2 غير الملتزمة مسبقاً. نتائج البناء والاختبارات أدناه هي التشغيل الفعلي الذي أُجري بعد الإصلاحات.
+> يصف هذا التقرير الحالة النهائية للمشروع بعد Phase 8E، بتاريخ 2026-12-31. نتائج البناء والاختبارات أدناه من تشغيل فعلي في ذلك التاريخ، واختبارات SQL Server شُغّلت على SQL Server حقيقي (SQLEXPRESS محلي).
 
 ## 1. الملخص التنفيذي
 
 MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدفع ذات أرصدة واستحقاقات، وفهرس مزودي الخدمة، واسترداد قيمة أو وحدات لدى نقاط البيع، وتسويات مزودي الخدمة ولوحة إدارة. التطبيق ليس بوابة دفع مكتملة ولا نظاماً جاهزاً للنشر دون قرارات تشغيلية ومراجعات إضافية.
 
-**الموجود في الشيفرة:** مصادقة JWT وIdentity، إدارة الكتالوج والخطط والبطاقات، دفتر الحركات، QR للاسترداد، بوابة المزود، التسويات والعكس، الإدارة والتقارير والتدقيق، الإشعارات وسجلات الأجهزة، مهام انتهاء الصلاحية، وأدوات إعداد قاعدة البيانات.
+**الموجود في الشيفرة:** مصادقة JWT وIdentity، إدارة الكتالوج والخطط والبطاقات، دفتر الحركات، QR للاسترداد، بوابة المزود، حسابات الموظفين، التسويات والعكس، الإدارة والتقارير والتدقيق، الإشعارات وسجلات الأجهزة، مهام انتهاء الصلاحية، وأدوات إعداد قاعدة البيانات.
 
-**غير المكتمل أو غير المتحقق:** الدفع آلياً عبر مزود حقيقي، إرسال البريد والإشعارات push فعلياً، تنفيذ اختبارات SQL Server في هذه البيئة، سياسة نسخ احتياطي واستعادة مجرّبة، اختبارات حمل، ومراجعة قانونية. نجاح الاختبارات لا يثبت وحده جاهزية الإنتاج.
+**غير المكتمل:** الدفع آلياً عبر مزود حقيقي، إرسال البريد والإشعارات push فعلياً، سياسة نسخ احتياطي واستعادة مجرّبة، اختبارات حمل، ومراجعة قانونية. نجاح الاختبارات لا يثبت وحده جاهزية الإنتاج.
 
 | المكوّن | الحالة المرصودة |
 |---|---|
@@ -17,9 +17,10 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 | قاعدة بيانات اختبار التكامل المعتاد | SQLite in-memory |
 | المصادقة | ASP.NET Core Identity وJWT Bearer |
 | الدفع | `ManualPaymentProvider`؛ تفعيل البطاقة يتم إدارياً |
-| البناء المحلي | نجح، 0 تحذيرات و0 أخطاء |
-| الاختبارات | Unit: 78 ناجحاً؛ Integration: 86 ناجحاً و10 متخطاة |
-| SQL Server محلياً | 10 اختبارات معرّفة، 0 منفذة، 10 متخطاة |
+| البناء المحلي | نجح مع `-warnaserror`، 0 تحذيرات و0 أخطاء |
+| الاختبارات | Unit: 85 ناجحاً؛ Integration على SQLite: 135 ناجحاً |
+| اختبارات SQL Server | 28 معرّفة، 28 منفذة، 28 ناجحة |
+| مجموعات القبول | 15 من 15 بحالة PASS؛ راجع [ACCEPTANCE_TESTS.md](./ACCEPTANCE_TESTS.md) |
 | فحص EF | لا توجد تغييرات نموذج معلّقة |
 
 ## 2. البنية والتقنيات
@@ -41,7 +42,7 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 - `src/MoneyGrowth.Api/Auth/`: Identity، JWT، دورة refresh، تأكيد البريد، استعادة/تغيير كلمة المرور وسياسات الحساب.
 - `src/MoneyGrowth.Api/Common/`: تسجيل endpoint discovery، validation filters، Problem Details، middleware، health checks، rate limiting، metrics، ومهام الخلفية وأوامر قاعدة البيانات.
 - `src/MoneyGrowth.Api/Domain/`: كيانات المجال.
-- `src/MoneyGrowth.Api/Features/`: `Catalog`، `CardPlans`، `Cards`، `Redemptions`، `Settlements`، `AdminDashboard`، `Notifications`.
+- `src/MoneyGrowth.Api/Features/`: `Catalog`، `CardPlans`، `Cards`، `Redemptions`، `Settlements`، `Staff`، `AdminDashboard`، `Notifications`.
 - `src/MoneyGrowth.Api/Payments/`: واجهة مزود الدفع والتنفيذ اليدوي الحالي.
 - `src/MoneyGrowth.Api/Persistence/`: `AppDbContext`، إعدادات EF لكل كيان، seeding، interceptor التدقيق، وmigrations.
 - `tests/MoneyGrowth.UnitTests/`: اختبارات منطق ووحدات.
@@ -55,7 +56,7 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 
 | الكيان | الحقول الأساسية | الروابط |
 |---|---|---|
-| `AppUser` | حقول Identity، `DisplayName`، `IsActive`، `MustChangePassword`، `CreatedAt` | مستخدمو `StaffMember` و`UserCard` و`RedemptionToken` و`Redemption` و`RefreshToken` و`Notification` و`DeviceToken`؛ مرجع المدقق في `AdminAuditLog` |
+| `AppUser` | حقول Identity، `DisplayName`، `IsActive`، `MustChangePassword`، `DisabledByProviderId?`، `CreatedAt` | مستخدمو `StaffMember` و`UserCard` و`RedemptionToken` و`Redemption` و`RefreshToken` و`Notification` و`DeviceToken`؛ مرجع المدقق في `AdminAuditLog` |
 | `Category` | `Name`، `NameAr`، `IconUrl`، `SortOrder`، `IsActive` | واحدة إلى عدة `Provider`؛ مرجع اختياري من `CardPlanGroup` و`CardPlanEntitlement` |
 | `Provider` | `CategoryId`، `Name`، `LogoUrl`، `OwnerUserId`، `IsActive` | `Category`، عدة `Branch` و`CatalogItem` و`Redemption` و`Settlement` |
 | `Branch` | `ProviderId`، `Name`، `Address`، `Latitude`، `Longitude`، `IsActive` | `Provider`؛ عدة `StaffMember` و`Redemption` |
@@ -67,8 +68,8 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 | `UserCard` | `UserId`، `CardPlanId`، `CardPlanGroupId`، أوقات الشراء/التفعيل/الانتهاء، `Status`، `PricePaid`، لقطات أسماء الخطة والمجموعة والنوع والفئة والصلاحية والاستحقاقات | `AppUser`؛ عدة أرصدة `UserCardBalance`؛ عدة سجلات `CardExpiryNotification` |
 | `UserCardBalance` | `UserCardId`، `Kind`، `CategoryId?`، `ServiceCode?`، `InitialAmount`، `RemainingAmount`، `RowVersion` | `UserCard`؛ عدة `LedgerEntry` و`RedemptionLineAllocation` |
 | `LedgerEntry` | `UserCardBalanceId`، `Type` (`Purchase`/`Redemption`/`Refund`/`Adjustment`)، `Amount`، `BalanceAfter`، نوع/معرف المرجع، `IdempotencyKey?`، `Note?`، `CreatedAt` | `UserCardBalance` |
-| `RedemptionToken` | `UserId`، `TokenHash`، `ExpiresAt`، `Status`، `UsedAt?`، `FailedAttempts`، `RowVersion` | `AppUser`؛ مؤشر فريد لرمز نشط واحد لكل مستخدم |
-| `Redemption` | المستخدم والفرع والمزود والكاشير، `RedemptionTokenId?`، `TotalAmount`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider`؛ عدة `RedemptionLine` و`SettlementLine` |
+| `RedemptionToken` | `UserId`، `TokenHash`، `ExpiresAt`، `Status`، `UsedAt?`، `FailedAttempts`، `RowVersion` | `AppUser`؛ مؤشر فريد لرمز نشط واحد لكل مستخدم؛ يشير إليه `Redemption` واحد على الأكثر |
+| `Redemption` | المستخدم والفرع والمزود والكاشير، `RedemptionTokenId?`، `TotalAmount`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider` و`RedemptionToken?` (فريد عند وجوده)؛ عدة `RedemptionLine` و`SettlementLine` |
 | `RedemptionLine` | `RedemptionId`، `CatalogItemId`، النوع والاسم والسعر كوحدات Snapshot، `Quantity`، `LineTotal` | `Redemption`؛ عدة تخصيصات |
 | `RedemptionLineAllocation` | `RedemptionLineId`، `UserCardBalanceId`، `AmountOrUnitsDeducted` | سطر الاسترداد والرصيد المستخدم |
 | `Settlement` | `ProviderId`، تواريخ الفترة المحلية وUTC، `TotalAmount`، `Status`، حقول الموافقة والدفع، `IsDeleted`، `RowVersion` | `Provider`؛ عدة `SettlementLine`؛ حقلا `ApprovedBy` و`PaidBy` يشيران إلى `AppUser` |
@@ -80,7 +81,7 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 | `DeviceToken` | `UserId`، `Token`، `TokenHash`، `Platform`، `LastSeenAt`، `IsActive` | `AppUser`؛ `TokenHash` فريد |
 | `CardExpiryNotification` | `CardId`، `ThresholdDays`، `Status` (`Sent`/`Skipped`) | `UserCard`؛ فريد `(CardId, ThresholdDays)` |
 
-**ملاحظة دقة العلاقات:** إعداد EF يعرّف بعض المعرفات كحقول منطقية لا كمفاتيح خارجية. تحديداً `Provider.OwnerUserId` و`Redemption.CashierUserId`، وكذلك `UserCard.CardPlanId` و`UserCard.CardPlanGroupId`، لا تظهر لها علاقات FK في إعدادات الكيانات الحالية. تبقى معرفات الخطة على البطاقة لأغراض الربط/التقرير مع تخزين لقطاتها.
+**ملاحظة دقة العلاقات:** إعداد EF يعرّف بعض المعرفات كحقول منطقية لا كمفاتيح خارجية. تحديداً `Provider.OwnerUserId` و`Redemption.CashierUserId` و`AppUser.DisabledByProviderId`، وكذلك `UserCard.CardPlanId` و`UserCard.CardPlanGroupId`، لا تظهر لها علاقات FK في إعدادات الكيانات الحالية. تبقى معرفات الخطة على البطاقة لأغراض الربط/التقرير مع تخزين لقطاتها.
 
 ```mermaid
 erDiagram
@@ -88,6 +89,7 @@ erDiagram
     APP_USER ||--o{ USER_CARD : owns
     APP_USER ||--o{ REDEMPTION_TOKEN : creates
     APP_USER ||--o{ REDEMPTION : redeems
+    REDEMPTION_TOKEN |o--o| REDEMPTION : used_by
     APP_USER ||--o{ REFRESH_TOKEN : issued
     APP_USER ||--o{ NOTIFICATION : receives
     APP_USER ||--o{ DEVICE_TOKEN : registers
@@ -119,7 +121,7 @@ erDiagram
 
 ## 4. المراحل
 
-الحالة أدناه مستنتجة من المصدر والترحيلات والاختبارات الحالية، لا من أسماء الفروع أو تقارير قديمة.
+الحالة أدناه مستنتجة من المصدر والترحيلات والاختبارات الحالية.
 
 | المرحلة | الحالة | ما يوجد فعلياً |
 |---|---|---|
@@ -131,9 +133,12 @@ erDiagram
 | 5 — QR redemption | مكتملة | QR أحادي الاستخدام، scan/quote/confirm، تخصيص الاستحقاقات، ledger، idempotency، إشعار، وعكس إداري لاحقاً. Migration `Phase5Redemptions`. |
 | 6 — Provider portal/settlements/reversals | مكتملة | لوحة وقراءات المزود، توليد واعتماد ودفع/حذف Draft settlement وتصديره، عكس redemption. Migration `Phase6SettlementsAndReversals`. |
 | 7 — Admin | مكتملة | Dashboard وأقسامه، تقارير JSON/CSV، إدارة المستخدمين والأدوار وكلمات المرور، وسجل التدقيق. Migration `Phase7AdminDashboardUsersReports`. |
-| 8A-1 — SQL concurrency/card expiry | مكتملة في المصدر؛ التحقق المحلي جزئي | RowVersion وقيود SQL Server، اختبارات Testcontainers معرفة، `CardExpiryJob` ومهمة إشعارات قرب الانتهاء. لا migration مستقلة باسم 8A-1؛ سجل `CardExpiryNotification` ضمن `Phase8BNotificationsAndDevices`. اختبارات SQL Server لم تعمل محلياً. |
-| 8A-2 — account security | التنفيذ موجود؛ تحقق SQL Server جزئي | Migration `Phase8A2AccountSecurity` تضيف `MustChangePassword`؛ تغيير كلمة المرور وconfirmation/reset، معدلات حماية account، forced password change بعد reset الإداري/كلمة مؤقتة. توجد اختبارات SQLite ووحدة واختبار SQL Server مخصص، لكنه متخطى محلياً. **المرحلة موجودة فعلياً في شجرة العمل، لكن ملفاتها غير ملتزمة في Git وقت إعداد هذا التقرير.** |
+| 8A-1 — SQL concurrency/card expiry | مكتملة | RowVersion وقيود SQL Server، واختبارات التزامن على SQL Server، و`CardExpiryJob` ومهمة إشعارات قرب الانتهاء. لا migration مستقلة باسم 8A-1؛ سجل `CardExpiryNotification` ضمن `Phase8BNotificationsAndDevices`. |
+| 8A-2 — account security | مكتملة | Migration `Phase8A2AccountSecurity` تضيف `MustChangePassword`؛ تغيير كلمة المرور وconfirmation/reset، معدلات حماية account، وforced password change بعد reset الإداري أو الكلمة المؤقتة. مغطاة على SQLite وعلى SQL Server. |
 | 8B — Notifications/operations | مكتملة في المصدر | Notification/device endpoints، مهام انتهاء/قرب الانتهاء، telemetry وhealth، أوامر migration، Docker، CI. الإرسال إلى FCM والبريد الإنتاجي غير منفذ. Migration `Phase8BNotificationsAndDevices`. |
+| 8C — Staff accounts | مكتملة | الإدارة ومالك المزود ينشئان حسابات الكاشير والمدير بكلمة مرور مؤقتة تظهر مرة واحدة، مع التعطيل والتفعيل وإعادة الضبط من بوابة المزود. Migration `Phase8CStaffAccounts` تضيف `DisabledByProviderId`. راجع [PHASE8C_API.md](./PHASE8C_API.md). |
+| 8D — Redemption-token link | مكتملة | `Redemption.RedemptionTokenId` يربط كل استرداد بالـ QR الذي استخدمه، وهو فريد عند وجوده. إعادة مفتاح idempotency مع QR مختلف ترجع `409`، وطلبات confirm بالمفتاح نفسه تُنفذ بالتتابع. Migration `Phase8DRedemptionTokenLink`. |
+| 8E — Query indexes | مكتملة | الفلترة والترتيب والعد والتقسيم إلى صفحات تتم في قاعدة البيانات، بترتيب ثابت بين الصفحات، ومعها 11 فهرساً. Migration `Phase8EQueryIndexes`. راجع [API_SUMMARY.md](./API_SUMMARY.md). |
 
 أسماء migrations الدقيقة، بترتيب التطبيق:
 
@@ -150,8 +155,11 @@ erDiagram
 11. `20261224145014_Phase8A2AccountSecurity`
 12. `20261230141841_Phase8CStaffAccounts`
 13. `20261231102211_Phase8DRedemptionTokenLink`
+14. `20261231111329_Phase8EQueryIndexes`
 
 ## 5. جرد نقاط النهاية الفعلي
+
+يحتوي [openapi.json](./openapi.json) على 92 مساراً و110 عمليات و121 schema، وكل عملية لها tag. مسارات Health الثلاثة أدناه ليست ضمنه.
 
 الطرق أدناه مجمعة من `MapGet`/`MapPost`/`MapPut`/`MapPatch`/`MapDelete` الفعلية في endpoint registrations و`Program`. عُرضت مسارات الجذر دون slash نهائي للتيسير. أُهمل suffix القيد `:guid` من معاملات المسار في الجداول، لكن registrations تفرضه على معاملات GUID. `Authenticated` تعني سياسة fallback الافتراضية، وليست `AllowAnonymous`.
 
@@ -191,7 +199,7 @@ erDiagram
 
 ### بوابة المزود
 
-قراءات البوابة تتطلب `ProviderOnly` وتُقيّد بهوية Owner المرتبطة بالمزود.
+جميع مسارات البوابة تتطلب `ProviderOnly` وتُقيّد بهوية Owner المرتبطة بالمزود.
 
 | الطريقة | المسار | التفويض |
 |---|---|---|
@@ -207,10 +215,15 @@ erDiagram
 | `PATCH` | `/api/provider/items/{id}/deactivate` | `ProviderOnly` |
 | `POST` | `/api/provider/items/bulk-prices` | `ProviderOnly` |
 | `DELETE` | `/api/provider/items/{id}` | `ProviderOnly` |
+| `GET` | `/api/provider/staff` | `ProviderOnly` |
+| `POST` | `/api/provider/branches/{branchId}/staff-accounts` | `ProviderOnly` + `provider-staff-accounts` |
+| `POST` | `/api/provider/staff/{id}/disable` | `ProviderOnly` |
+| `POST` | `/api/provider/staff/{id}/enable` | `ProviderOnly` |
+| `POST` | `/api/provider/staff/{id}/reset-password` | `ProviderOnly` |
 
 ### لوحة الإدارة
 
-جميع المسارات أدناه تتطلب `AdminOnly`. مجموعة التقارير وسجل التدقيق تستخدم كذلك محدد `report-exports`.
+جميع المسارات أدناه تتطلب `AdminOnly`. لوحة المؤشرات والتقارير وسجل التدقيق تستخدم كذلك محدد `admin-reports`، وله حد للعرض وحد أدنى منه لتصدير CSV.
 
 | الطريقة | المسار | التفويض/محدد إضافي |
 |---|---|---|
@@ -230,6 +243,7 @@ erDiagram
 | `DELETE` | `/api/admin/providers/{providerId}/branches/{branchId}` | `AdminOnly` |
 | `POST` | `/api/admin/staff` | `AdminOnly` |
 | `DELETE` | `/api/admin/staff/{id}` | `AdminOnly` |
+| `POST` | `/api/admin/branches/{branchId}/staff-accounts` | `AdminOnly` + `admin-staff-accounts` |
 | `GET` | `/api/admin/items` | `AdminOnly` |
 | `DELETE` | `/api/admin/items/{id}` | `AdminOnly` |
 | `GET` | `/api/admin/card-plan-groups` | `AdminOnly` |
@@ -260,14 +274,14 @@ erDiagram
 | `DELETE` | `/api/admin/settlements/{id}` | `AdminOnly` |
 | `GET` | `/api/admin/settlements/{id}/export` | `AdminOnly` |
 | `POST` | `/api/admin/redemptions/{id}/reverse` | `AdminOnly` |
-| `GET` | `/api/admin/dashboard` | `AdminOnly` |
+| `GET` | `/api/admin/dashboard` | `AdminOnly` + `admin-reports` |
 | `GET` | `/api/admin/dashboard/sections` | `AdminOnly` |
 | `PUT` | `/api/admin/dashboard/sections/{id}` | `AdminOnly` |
-| `GET` | `/api/admin/reports/sales` | `AdminOnly` + `report-exports` |
-| `GET` | `/api/admin/reports/redemptions` | `AdminOnly` + `report-exports` |
-| `GET` | `/api/admin/reports/balances` | `AdminOnly` + `report-exports` |
-| `GET` | `/api/admin/reports/expiring-cards` | `AdminOnly` + `report-exports` |
-| `GET` | `/api/admin/reports/settlements-summary` | `AdminOnly` + `report-exports` |
+| `GET` | `/api/admin/reports/sales` | `AdminOnly` + `admin-reports` |
+| `GET` | `/api/admin/reports/redemptions` | `AdminOnly` + `admin-reports` |
+| `GET` | `/api/admin/reports/balances` | `AdminOnly` + `admin-reports` |
+| `GET` | `/api/admin/reports/expiring-cards` | `AdminOnly` + `admin-reports` |
+| `GET` | `/api/admin/reports/settlements-summary` | `AdminOnly` + `admin-reports` |
 | `GET` | `/api/admin/users` | `AdminOnly` |
 | `GET` | `/api/admin/users/{id}` | `AdminOnly` |
 | `POST` | `/api/admin/users/{id}/disable` | `AdminOnly` |
@@ -275,7 +289,7 @@ erDiagram
 | `POST` | `/api/admin/users/{id}/roles` | `AdminOnly` |
 | `POST` | `/api/admin/users/{id}/reset-password` | `AdminOnly` |
 | `GET` | `/api/admin/users/{id}/ledger` | `AdminOnly` |
-| `GET` | `/api/admin/audit-logs` | `AdminOnly` + `report-exports` |
+| `GET` | `/api/admin/audit-logs` | `AdminOnly` + `admin-reports` |
 
 ### المصادقة
 
@@ -313,7 +327,7 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 - التفعيل الإداري يحسب `ExpiresAt` من وقت التفعيل، لا وقت الشراء. كل استحقاق ينتج `UserCardBalance` و`Purchase` ledger entry. تكرار مفتاح purchase لا يكرر الدفتر.
 - `CategoryId = null` في الرصيد يعني صالحاً لكل فئة؛ وإلا لا يستخدم إلا لدى مزود من الفئة نفسها.
 - السلعة تخصم `GoodsCredit`. الخدمة تستهلك أولاً وحدات `ServiceUnits` المطابقة لـ `ServiceCode` (مقارنة غير حساسة لحالة الأحرف، وبعدد وحدات صحيحة من الرصيد)، ثم تغطي المتبقي من `ServiceCredit`.
-- عند اختيار عدة أرصدة مؤهلة، تسبق البطاقة الأقرب انتهاءً؛ البطاقات بلا انتهاء تأتي أخيراً، ثم `CreatedAt`. لا يظهر tie-breaker إضافي للترتيب المتساوي.
+- عند اختيار عدة أرصدة مؤهلة، تسبق البطاقة الأقرب انتهاءً؛ البطاقات بلا انتهاء تأتي أخيراً، ثم `CreatedAt`.
 - لا تستخدم إلا أرصدة موجبة من بطاقات `Active` وغير منتهية. تُرفض عمليات الاسترداد إذا كان أي عنصر غير نشط أو لا يتبع مزود الكاشير أو لم تكفِ الأرصدة لتغطية الإجمالي.
 
 ### QR وIdempotency
@@ -321,13 +335,17 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 - QR عشوائي بـ 32 بايت، مشفر Base64Url، صلاحية 90 ثانية؛ يخزن SHA-256 فقط، ويعاد الرمز الخام عند الإنشاء.
 - لا يبقى للمستخدم أكثر من QR واحد بحالة `Active`. إنشاء واحد جديد يلغي السابق.
 - بعد خمس محاولات confirm فاشلة من نوع business errors التي تسجل على الرمز، يصل QR إلى lock ويعيد confirm حالة `423`; حالات الرمز المستخدم/الملغى/المنتهي لا تعاد كعملية جديدة.
-- مفتاح idempotency للاسترداد فريد لكل `(BranchId, IdempotencyKey)`. استدعاء confirm مجدداً بالمفتاح نفسه ونفس QR ونفس السلة يعيد النتيجة الأصلية بدلاً من الخصم ثانية؛ أما QR أو سلة مختلفة فترجع `409 redemption_confirmation_conflict`.
+- مفتاح idempotency للاسترداد فريد لكل `(BranchId, IdempotencyKey)`. إعادة confirm بالمفتاح نفسه ونفس QR ونفس السلة تعيد النتيجة الأصلية بحالة `200` بدلاً من الخصم ثانية؛ أما QR أو سلة مختلفة فترجع `409 redemption_confirmation_conflict`.
+- طلبات confirm بالمفتاح نفسه في الفرع نفسه تُنفذ بالتتابع: الطلب المكرر ينتظر الأول ثم يعيد نتيجته. إذا طال الانتظار نحو 15 ثانية يرجع `503 redemption_confirmation_unavailable` مع `Retry-After`، وتُعاد المحاولة بالمفتاح نفسه.
+- يحفظ `RedemptionTokenId` الـ QR الذي استخدمه كل استرداد. يبقى null فقط للسجلات الأقدم من Phase 8D.
+- إذا لم تغطِ الأرصدة السلة: الكود `CardExpired` عندما يكون انتهاء البطاقات هو السبب الوحيد، وإلا `Insufficient balance` بلا كود.
 - الكاشير يحتاج إسناداً نشطاً واحداً بالضبط إلى فرع واحد. يجب أن يكون الموظف والفرع والمزود نشطين؛ ويسمح الدور الوظيفي `Cashier` أو `Manager`.
 
 ### التسويات والعكس
 
 - تُفسر `PeriodStart` و`PeriodEnd` كتاريخين شاملين حسب `Africa/Cairo`، ثم يحولان إلى فترة UTC نصف مفتوحة `[start, day after end)`.
 - يحدد `ISettlementValueCalculator` وحده المبلغ المستحق للمزود من لقطات سطور الاسترداد. يحسب `UnitPriceSnapshot × Quantity`، بما في ذلك السطور المدفوعة بوحدات خدمة؛ لا يجري تسعير وحدة الرصيد نفسها.
+- لا توجد عمولة في أي جزء من النظام: لا في النموذج ولا في قاعدة البيانات ولا في الـ API. المستحق للمزود هو القيمة الكاملة للاستردادات.
 - تحتوي التسوية على `TotalAmount`، ويحتوي كل سطر على `Amount` واحد. عكس الاسترداد المسدد أو المعتمد ينشئ تعديلاً سالباً.
 - حالات التسوية: `Draft → Approved → Paid`. حذف `Draft` soft-delete ويحذف خطوطه لإتاحتها للتوليد من جديد. لا يسمح بالحذف بعد الاعتماد.
 - لا يتداخل نطاق تسوية حية لمزود مع نطاق جديد. كل redemption لها SettlementLine واحد من نوع `Redemption`، وكل adjustment خط مستقل فريد.
@@ -361,8 +379,8 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 - عند كل تحقق JWT يُقرأ المستخدم وأدواره الحالية من قاعدة البيانات؛ الحساب غير النشط أو المقفل أو تغير أدواره يرفض فوراً، وتُفحص `MustChangePassword`.
 - أدوار وسياسات: `AdminOnly`، `ProviderOnly`، `CashierOnly`، `ProviderOrAdmin`؛ كل ما لا يصرح anonymous يتطلب authentication.
 - سياسة Identity: 5 محاولات دخول فاشلة تقفل 15 دقيقة؛ إخفاق unknown user وكلمة مرور خاطئة والقفل يعيد رسالة دخول عامة. الحد الأدنى لكلمة المرور 8 مع upper/lower/digit؛ لا يشترط رمزاً خاصاً افتراضياً.
-- Email confirmation token عمره 24 ساعة؛ reset token ساعة. ميزتا confirmation/reset معطلتان افتراضياً بالإعدادات. `forgot-password` يعيد استجابة موحدة ويؤخر الإجابة إلى قرابة ثانية.
-- محدد عام: 100 طلب/60 ثانية لكل IP؛ `auth`: 10/60 ثانية لكل IP؛ `cashier`: 30/60 ثانية لكل مستخدم؛ التقارير والتدقيق: 10/60 ثانية لكل مستخدم. توجد نافذة account security افتراضياً 5/60 ثانية في الذاكرة للعملية الواحدة؛ ليست موزعة بين instances.
+- Email confirmation token عمره 24 ساعة؛ reset token ساعة. صلاحية reset token تُحسب بـ `TimeProvider` المحقون. ميزتا confirmation/reset معطلتان افتراضياً بالإعدادات. `forgot-password` يعيد استجابة موحدة ويؤخر الإجابة إلى قرابة ثانية.
+- محدد عام: 100 طلب/60 ثانية لكل IP؛ `auth`: 10/60 ثانية لكل IP؛ `cashier`: 30/60 ثانية لكل مستخدم. `admin-reports` لكل مدير: 60/60 ثانية للعرض و10/60 ثانية لتصدير CSV، ويُحسبان منفصلين. إنشاء حسابات الموظفين: 60/ساعة لكل مدير و20/ساعة لكل مزود. حد account security افتراضياً 5/60 ثانية في ذاكرة العملية الواحدة؛ ليس موزعاً بين instances.
 - حماية CSV لتقارير الإدارة وتسويات المزود: BOM UTF-8، صياغة أرقام invariant، cells النصية التي تبدأ بـ `= + - @ TAB CR` تسبقها apostrophe عبر helper مشترك، وحد 100,000 صف افتراضياً لتقارير الإدارة ثم `400` دون اقتطاع صامت.
 - إعداد Production يرفض JWT ضعيفاً/قصيراً، connection string محلياً أو غير مشفر أو مع `TrustServerCertificate=True`، وبيانات bootstrap admin الضعيفة/الغائبة. يتطلب email/password المسؤول حتى لو كان seeding معطلاً. HSTS وHTTPS خارج Development/Testing؛ CORS origins فارغة افتراضياً؛ forwarded headers لا تثق إلا بـ `KnownProxies`.
 - Request logging يضيف correlation ID ويستخدم route template آمن ويخفي قيمة route الخاصة بـ device token. لا يسجل request bodies في middleware الحالي. QR وrefresh secrets لا تخزن إلا hashes، لكن **device token الخام مخزن بجانب hash لإرساله لاحقاً**.
@@ -376,7 +394,7 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 | تحديث الرصيد | `RowVersion` byte array كـ EF concurrency token، وتغيير صريح للرمز قبل الحفظ؛ transaction وتعارض optimistic يمنعان الكتابة على نسخة قديمة. |
 | تفعيل بطاقة | `Serializable`؛ في SQL Server قراءة `UPDLOCK, HOLDLOCK` على صف البطاقة؛ مفاتيح ledger من نمط `purchase:{card}:{index}` وقيد unique يمنعان تكرار أرصدة/قيود الشراء. |
 | إنشاء QR | transaction `Serializable` وإلغاء الرمز النشط السابق؛ filtered unique index يفرض active QR واحد لكل مستخدم، وunique hash يمنع تصادم token hash. |
-| تأكيد الاسترداد | transaction؛ RowVersion للرصيد والـ QR؛ unique `(BranchId, IdempotencyKey)` وunique ledger idempotency key؛ retries حتى 3 عند تعارضات معروفة. |
+| تأكيد الاسترداد | transaction مع `sp_getapplock` حصري لكل فرع ومفتاح idempotency (مهلة 5 ثوانٍ لكل محاولة)؛ RowVersion للرصيد والـ QR؛ unique `(BranchId, IdempotencyKey)` وunique `RedemptionTokenId` وunique ledger idempotency key؛ حتى 3 محاولات عند التعارضات المعروفة. |
 | عكس الاسترداد | transaction `Serializable`؛ RowVersion للـ Redemption/Balance؛ عكس الحالة مرة واحدة ومفاتيح ledger ثابتة للتخصيصات. |
 | تعديل الرصيد | transaction وRowVersion؛ التحقق من عدم نزول الرصيد تحت الصفر. |
 | إنشاء التسوية | `Serializable` مع `sp_getapplock` حصري لكل provider (مهلة 5 ثوانٍ) وexecution strategy؛ إعادة حتى 3 مرات؛ partial unique indexes تمنع تكرار settlement lines الحية حسب النوع. |
@@ -390,15 +408,17 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 
 | المشروع | النتيجة |
 |---|---|
-| `MoneyGrowth.UnitTests` | 78 إجمالاً: 78 Passed، 0 Failed، 0 Skipped |
-| `MoneyGrowth.IntegrationTests` | 96 إجمالاً: 86 Passed، 0 Failed، 10 Skipped |
-| اختبارات SQL Server المعرفة/المنفذة/المتخطاة | 10 معرفة: 0 Executed، 10 Skipped؛ Docker CLI غير متاح |
+| `MoneyGrowth.UnitTests` | 85 إجمالاً: 85 Passed، 0 Failed، 0 Skipped |
+| `MoneyGrowth.IntegrationTests` على SQLite | 163 إجمالاً: 135 Passed، 0 Failed، و28 اختبار SQL Server متخطاة في هذا التشغيل |
+| `MoneyGrowth.IntegrationTests` على SQL Server | 28 إجمالاً: 28 Passed، 0 Failed، 0 Skipped |
 
-اختبار `ObservabilityAndConfigurationTests.EmailSenderConfiguration_RegistersConsoleOnlyInDevelopmentAndTesting` يمر بعد تسجيل `IHostEnvironment` الوهمي في إعدادات الاختبار. تغطي اختبارات التكامل تشغيل التطبيق فعلياً في Production مع تعطيل البريد، وتأكيد فشل startup عند تفعيل تأكيد البريد دون sender حقيقي.
+### مجموعات القبول
 
-### اختبارات SQL Server المعرفة وما تختبره
+المجموعات الخمس عشرة كلها بحالة PASS، ولا يوجد بند WEAKER أو MISSING. السيناريو الكامل يعمل عبر HTTP على SQLite وعلى SQL Server. ربط كل مجموعة بالـ assertions في [ACCEPTANCE_TESTS.md](./ACCEPTANCE_TESTS.md).
 
-كل اختبار يستخدم `SqlServerFactAttribute` ويعمل فقط عند `RUN_SQLSERVER_TESTS=true`. لم تُشغلها هذه الجلسة؛ المعاني التالية مستنتجة من assertions في الشيفرة، لا نتيجة نجاح تنفيذ SQL Server.
+### اختبارات SQL Server وما تختبره
+
+كل اختبار يستخدم `SqlServerFactAttribute` ويعمل فقط عند `RUN_SQLSERVER_TESTS=true`، إما على instance موجود عبر `SQLSERVER_TEST_CONNECTION` أو على Testcontainers. كل اختبار ينشئ قاعدة بيانات خاصة به ثم يحذفها.
 
 | اسم الاختبار | ما يتحقق منه |
 |---|---|
@@ -412,17 +432,34 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 | `Phase8A2MigrationAndChangePasswordWorkOnSqlServer` | تطبيق migration الحساب وتغيير كلمة المرور على SQL Server فعلي. |
 | `PhaseMigrationsApplyOnSqlServerAndCreateExpiryUniquenessIndex` | تطبيق سلسلة migrations وفحص عدم وجود migrations معلقة وفهرس الانتهاء الفريد. |
 | `FixCardBalanceConcurrencyToken_PreservesExistingBalancesWithToken` | ترحيل بيانات رصيد موجودة إلى عمود concurrency token دون فقد الصف. |
+| `CardExpiryJob_RunsWithRetryingStrategyAndCreatesOneExpiryNotification` | المهمة تعمل مع retrying execution strategy وتنشئ إشعار انتهاء واحداً. |
+| `CardExpiryJob_ExpiresEveryMatchingCardInOneBatchWithoutMars` | إنهاء كل البطاقات المطابقة في دفعة واحدة دون MARS. |
+| `CardExpiryJob_SecondBatchChangesNothing` | الدفعة الثانية لا تغير شيئاً. |
+| `CardExpiryJob_TwoParallelRunsExpireEachCardOnce` | تشغيلان متوازيان ينهيان كل بطاقة مرة واحدة. |
+| `CardExpiryJob_OverlappingInstancesExpireEachCardOnce` | instances متداخلة تنهي كل بطاقة مرة واحدة. |
+| `WholeSystem_OperatesThroughTheHttpApi_OnSqlServer` | سيناريو القبول الكامل عبر HTTP. |
+| `ExpiredCard_IsRejectedBecauseOfExpiryBeforeTheJobRuns_OnSqlServer` | رفض البطاقة المنتهية قبل عمل المهمة. |
+| `ExpiringCards_CountOnlyCardsInsideTheThirtyDayWindow_OnSqlServer` | احتساب البطاقات داخل نافذة 30 يوماً فقط. |
+| `ReversalAfterPaid_RestoresUnitsInTheWallet_OnSqlServer` | العكس بعد الدفع يعيد الوحدات إلى المحفظة. |
+| `TemporaryPassword_IsReturnedOnceAndNeverLoggedOrStored_OnSqlServer` | كلمة المرور المؤقتة تظهر مرة واحدة ولا تُسجل ولا تُخزن. |
+| `NewCashier_ChangesPasswordThenRedeemsForOwnBranchOnly_OnSqlServer` | الكاشير الجديد يغير كلمة المرور ثم يسترد لفرعه فقط. |
+| `DisabledStaff_LoseRedemptionAndSessionsImmediately_OnSqlServer` | الموظف المعطل يفقد الاسترداد والجلسات فوراً. |
+| `Provider_CannotTouchAnotherProvidersStaff_OnSqlServer` | عزل موظفي كل مزود عن الآخر. |
+| `DuplicateEmail_ReturnsConflictAndCreatesNothing_OnSqlServer` | البريد المكرر يرجع `409` ولا ينشئ شيئاً. |
+| `ParallelStaffCreation_SameEmailCreatesOneAccountAndDistinctEmailsAllSucceed` | الإنشاء المتوازي بالبريد نفسه ينشئ حساباً واحداً، والعناوين المختلفة تنجح كلها. |
+| `ParallelStaffChanges_NeverFailWithServerErrorAndLeaveConsistentState` | تغييرات الموظفين المتوازية لا ترجع `500` وتترك حالة متسقة. |
+| `SmallDataSet_EveryPageMatchesTheInMemoryAnswer` | كل صفحة من القوائم والتقارير تطابق الإجابة المحسوبة في الذاكرة. |
+| `LargeDataSet_ReturnsTheRightPageAndTotalsWithinTheTimeBudget` | الصفحات والإجماليات صحيحة وضمن حد زمني مع 50,000 قيد دفتر و20,000 استرداد. |
 
-SQLite tests لا تثبت SQL Server `rowversion`/نوع العمود وسلوك تحويل migration، أو `UPDLOCK/HOLDLOCK` و`sp_getapplock` والعزل والتنازع الحقيقي، أو SQL DDL والفهارس الجزئية الخاصة بالمزود. يلزم تشغيل Testcontainers في بيئة Docker/CI لإثبات هذه المسارات.
+SQLite tests لا تثبت SQL Server `rowversion`/نوع العمود وسلوك تحويل migration، أو `UPDLOCK/HOLDLOCK` و`sp_getapplock` والعزل والتنازع الحقيقي، أو SQL DDL والفهارس الجزئية الخاصة بالمزود. لذلك تغطيها اختبارات SQL Server أعلاه.
 
 ## 10. CI والتشغيل والإعداد
 
-- `.github/workflows/ci.yml` يعمل على `ubuntu-latest` مع .NET 10: checkout، restore، فحص حزم NuGet vulnerable، build بـ warnings-as-errors، unit tests، integration tests، ثم SQL Server Testcontainers مع `RUN_SQLSERVER_TESTS=true` وفلتر `FullyQualifiedName~SqlServer`. يفشل إذا كان عدد SQL tests المنفذة صفراً. أخيراً يستعيد الأدوات المحلية ويفحص pending EF model changes.
+- `.github/workflows/ci.yml` يعمل على `ubuntu-latest` مع .NET 10: checkout، restore، فحص حزم NuGet vulnerable، build بـ warnings-as-errors، unit tests، integration tests، ثم SQL Server Testcontainers مع `RUN_SQLSERVER_TESTS=true` وفلتر `Category=SqlServer`. يفشل إذا قل عدد SQL tests المنفذة عن `MIN_SQLSERVER_TESTS`، وقيمته 28. أخيراً يستعيد الأدوات المحلية ويفحص pending EF model changes.
 - لا يظهر في workflow الحالي نشر تلقائي أو deployment migration step.
 - `Dockerfile` متعدد المراحل: ASP.NET 10 runtime، .NET SDK 10 للبناء والنشر، المنفذ 8080، تشغيل المستخدم غير root `$APP_UID`.
 - `docker-compose.yml` يشغل SQL Server 2022 وAPI محلياً، ويشترط `MSSQL_SA_PASSWORD` و`JWT_KEY`، ويفعل `Database__MigrateOnStartup=true` مع seeding معطل و`TrustServerCertificate=True`. هذا ملف تطوير محلي وليس إعداد Production.
 - إعدادات مفصلة موثقة في [CONFIGURATION.md](./CONFIGURATION.md). من أهمها: `ConnectionStrings:DefaultConnection`، `Jwt:Key/Issuer/Audience/AccessTokenMinutes/RefreshTokenDays`، `Seed:AdminEmail/AdminPassword`، `Auth:RequireConfirmedEmail/PasswordResetEnabled/ResetPasswordUrlTemplate/ConfirmEmailUrlTemplate/AllowedResetPasswordHosts/AllowedConfirmEmailHosts`، `Database:MigrateOnStartup/SeedOnStartup`، `Cors:AllowedOrigins`، `ForwardedHeaders:KnownProxies`، `RateLimiting:*`، `Reports:CsvMaxRows`، `Notifications:*`، `Telemetry:*`.
-- `CONFIGURATION.md` يوثق مفاتيح `AccountSecurityPermitLimit` و`AccountSecurityWindowSeconds` و`CashierPermitLimit` و`CashierWindowSeconds`.
 - أوامر migration في `Program` يجب أن تكون أول وسيط:
 
 ```powershell
@@ -440,8 +477,9 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 
 | المسألة | المعالجة الحالية | اختبار الحماية/الدليل | حدود ما يمكن الجزم به |
 |---|---|---|---|
-| ترحيل `UserCardBalances.RowVersion` على SQL Server | migration `FixCardBalanceConcurrencyToken` تعيد إنشاء العمود كـ `varbinary(max)` مع قيمة ابتدائية بدلاً من SQL Server-generated `rowversion`، بما يناسب التغيير اليدوي للرمز. | `FixCardBalanceConcurrencyToken_PreservesExistingBalancesWithToken` | الاختبار معرف لكنه متخطى محلياً؛ لم نثبت نجاحه بهذه الجلسة. |
-| تنازع توليد settlements/خطأ deadlock SQL `1205` | قفل تطبيقي `sp_getapplock` لكل مزود، `Serializable`، retries محدودة وتصنيف deadlock إلى 503 عند الفشل النهائي. | `ParallelSettlementGeneration_UsesUniqueLiveLineAndFailsCleanly` و`ParallelSettlementGeneration_EightCallsRemainCleanAcrossFiveIterations` | لا يوجد trace أصلي للـ deadlock في المصدر الحالي؛ اختبارات الضغط معرفة ولم تعمل محلياً. |
+| ترحيل `UserCardBalances.RowVersion` على SQL Server | migration `FixCardBalanceConcurrencyToken` تعيد إنشاء العمود كـ `varbinary(max)` مع قيمة ابتدائية بدلاً من SQL Server-generated `rowversion`، بما يناسب التغيير اليدوي للرمز. | `FixCardBalanceConcurrencyToken_PreservesExistingBalancesWithToken` | الاختبار ناجح على SQL Server. |
+| تنازع توليد settlements/خطأ deadlock SQL `1205` | قفل تطبيقي `sp_getapplock` لكل مزود، `Serializable`، retries محدودة وتصنيف deadlock إلى 503 عند الفشل النهائي. | `ParallelSettlementGeneration_UsesUniqueLiveLineAndFailsCleanly` و`ParallelSettlementGeneration_EightCallsRemainCleanAcrossFiveIterations` | الاختباران ناجحان على SQL Server؛ لا يوجد trace أصلي للـ deadlock في المصدر الحالي. |
+| تكرار confirm المتزامن بالمفتاح نفسه | `sp_getapplock` لكل فرع ومفتاح، فينتظر الطلب المكرر ثم يعيد النتيجة الأصلية. | `ParallelIdempotencyCalls_DeductOnceAndReturnSameResult` | SQLite لا يستخدم هذا القفل؛ الإثبات على SQL Server. |
 | ترتيب وسيطات أوامر قاعدة البيانات | parser يقبل الأمر فقط كأول وسيط وبحالة مطابقة؛ الاختبار يثبت أن `--environment Testing --migrate` لا يشغل الأمر، وأن بيئة Testing تعطل وضع أوامر DB. | `DatabaseCommandTests.Parse_UnknownOrNotFirstArguments_ReturnsNull` و`TestingEnvironment_DisablesDatabaseCommandMode` | العقد الحالي مثبت؛ السبب التاريخي الدقيق للـ regression غير موثق في الملفات الحالية. |
 
 ## 12. القيود والعناصر المفتوحة قبل الإنتاج
@@ -449,15 +487,13 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 - **بوابة الدفع:** التنفيذ `ManualPaymentProvider` يعتبر الطلب مقبولاً ويرجع مرجعاً يدوياً؛ البطاقة تبقى `PendingPayment` حتى التفعيل الإداري. لا يوجد gateway أو webhook أو تسوية دفع آلية.
 - **البريد:** `ConsoleEmailSender` للتطوير/الاختبار فقط و`DisabledEmailSender` لا يرسل في Production عند تعطيل الميزات. لا يوجد sender إنتاجي مرفق؛ يلزم اختياره قبل تفعيل confirmation/reset.
 - **FCM/APNs:** `LoggingPushSender` extension point فقط، لا يرسل إلى خدمة push فعلية. سجلات device tokens موجودة، والـ token الخام محفوظ للإرسال.
-- **كلمات المرور المؤقتة:** التنفيذ موجود؛ إنشاء Provider ينشئ owner ويعيد كلمة مؤقتة، وإعادة ضبط كلمة مرور المستخدم من الإدارة تعيد كلمة مؤقتة وتضبط `MustChangePassword`. middleware يمنع المسارات الأخرى حتى التغيير. يلزم قرار آمن لتسليمها ودورة دعم/انتهاء صلاحيتها؛ وهي حالياً في response.
-- **إنشاء حساب الكاشير:** اكتمل في Phase 8C؛ الإدارة ومالك المزود ينشئان حساب الكاشير أو المدير بكلمة مرور مؤقتة. راجع [PHASE8C_API.md](./PHASE8C_API.md). يبقى `POST /api/admin/staff` لإسناد مستخدم موجود.
+- **كلمات المرور المؤقتة:** التنفيذ موجود؛ إنشاء Provider ينشئ owner ويعيد كلمة مؤقتة، وإعادة ضبط كلمة مرور المستخدم من الإدارة تعيد كلمة مؤقتة وتضبط `MustChangePassword`. middleware يمنع المسارات الأخرى حتى التغيير. وهي تظهر في response مرة واحدة فقط. يلزم قرار آمن لتسليمها وانتهاء صلاحيتها.
 - **قيمة وحدات الخدمة في settlement:** تحسب حالياً من سعر الكتالوج Snapshot × الكمية عن طريق `ISettlementValueCalculator`، وليس من قيمة مالية مستقلة لكل وحدة entitlement. يجب اعتماد سياسة المنتج/المحاسبة.
 - **تصدير Settlement CSV:** الأعمدة `Kind,ProviderName,RedemptionId,Amount,ReversalReason`؛ يطبق الحماية المشتركة ضد formula injection ويغطي اختبار التكامل اسم مزود يبدأ بـ `=`.
 - **النسخ والاستعادة:** المستودع يحتوي توصيات تشغيلية فقط؛ لا توجد سياسة backup مجدولة أو restore automation أو اختبار استعادة ضمن CI.
-- **الحمل والتشغيل:** لا توجد اختبارات load/stress عامة أو إعداد alerts/metrics dashboards منشور. اختبارات التوازي SQL Server ليست load testing.
+- **الحمل والتشغيل:** لا توجد اختبارات load/stress عامة أو إعداد alerts/metrics dashboards منشور. اختبارات التوازي والبيانات الكبيرة على SQL Server ليست load testing.
 - **قانونياً:** لا توجد مراجعة قانونية أو إقرار متطلبات خصوصية/حفظ سجلات/تسويات ضمن المستودع.
 - **بوابات الحساب:** confirmation وreset متاحان في الكود لكن إعداداتهما default-off؛ يلزم اعتماد hosts وsender وسياسة الحساب قبل تفعيلهما.
-- **التحقق:** اختبارات SQL Server غير منفذة محلياً لأن Docker CLI غير متاح؛ جميع اختبارات unit وintegration غير المرتبطة بـ SQL Server ناجحة.
 
 ## 13. قرارات تنتظر مالك المنتج
 
@@ -465,35 +501,32 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 
 1. بوابة الدفع المطلوبة، سياسة callback/idempotency/refund، ومتى تصبح البطاقة مفعلة.
 2. مزود البريد وFCM/APNs، وسياسة confirmation/reset والتسليم الآمن لكلمة المرور المؤقتة.
-3. سياسة إنشاء حسابات الكاشير، وتعدد الفروع/الإسنادات، ومن يملك صلاحية إدارتها.
+3. تعدد الفروع للموظف الواحد: الاسترداد يتطلب حالياً إسناداً نشطاً واحداً بالضبط. وهل يحصل دور `Manager` على صلاحيات إضافية؛ لا يمنح حالياً شيئاً زائداً.
 4. هل تسويات `ServiceUnits` تحسب بسعر الكتالوج أم بسعر وحدة متفق عليه بعقد منفصل.
 5. سياسة settlement adjustment عند العكس: الفترة التي يجب أن يظهر فيها، والموافقة على net سالب.
 6. اعتماد حد CSV وسياسة حجب/توزيع تقارير settlement وبيانات المستخدم.
 7. سياسة backups وRPO/RTO والاحتفاظ، وبيئة اختبار restore.
 8. متطلبات حمل وإتاحة وتشغيل، ومناطق reverse proxy الموثوقة وواجهات CORS الإنتاجية.
 9. API versioning؛ `/api/v1` غير موجود ويحتاج قرار توافق قبل إضافته.
-10. مراجعة قانونية للمدفوعات والأرصدة والعمولات والخصوصية والاحتفاظ بالبيانات.
+10. مراجعة قانونية للمدفوعات والأرصدة والخصوصية والاحتفاظ بالبيانات.
 
 ## 14. الملحق
 
 ### ملفات الوثائق داخل `docs/`
 
-عند بدء هذه المهمة لم تكن ملفات `PHASE1_API.md` و`PHASE2_API.md` و
-`PHASE3_API.md` و`PHASE4_API.md` و`PHASE5_API.md` و`PHASE6_API.md` موجودة
-(كانت ملفات الطلبات `.http` لبعض المراحل موجودة). أُعيد إنشاء ملفات Markdown
-الستة بالاستناد إلى endpoint registrations الفعلية.
-
 | الملف | وصف |
 |---|---|
-| `API_SUMMARY.md` | ملخص المسارات حسب الجمهور؛ يوضح أن تصفح الكتالوج يتطلب المصادقة وأن confirm قد يعيد 423. |
+| `ACCEPTANCE_TESTS.md` | مجموعات القبول الخمس عشرة وربطها بالـ assertions. |
+| `API_SUMMARY.md` | ملخص المسارات حسب الجمهور، وقواعد التقسيم إلى صفحات، وفهارس Phase 8E. |
 | `CONFIGURATION.md` | إعدادات البيئة والأسرار وCompose المحلي، بما فيها جميع مفاتيح RateLimiting الحالية. |
+| `FLUTTER_HANDOFF.md` | العقد العملي لفريقي تطبيق المستخدم وتطبيق الكاشير. |
 | `FULL_IMPLEMENTATION_REPORT.md` | هذا التقرير، المبني على الشيفرة والاختبارات والترحيلات الحالية. |
 | `IMPLEMENTATION_REPORT.md` | رابط فقط إلى هذا التقرير الشامل. |
 | `PHASE1_API.md` | API الكتالوج والمزودين والفروع والموظفين. |
 | `PHASE2_API.md` | API عناصر كتالوج المزود. |
 | `PHASE3_API.md` | API مجموعات وخطط البطاقات والاستحقاقات. |
 | `PHASE4_API.md` | API شراء البطاقات والمحفظة والدفتر. |
-| `PHASE5_API.md` | API QR والاسترداد، بما فيه حالة 423 للرمز المقفل. |
+| `PHASE5_API.md` | API QR والاسترداد، بما فيه قواعد مفتاح idempotency وحالة 423 للرمز المقفل. |
 | `PHASE6_API.md` | API بوابة المزود والتسويات والعكس. |
 | `PHASE5_API.http` | طلبات HTTP لاختبار Phase 5. |
 | `PHASE6_API.http` | طلبات HTTP لاختبار Phase 6. |
@@ -501,12 +534,14 @@ dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 | `PHASE7_API.md` | مواصفات Dashboard والتقارير ومقاييسها. |
 | `PHASE8A.md` | توثيق SQL concurrency وانتهاء البطاقات وأمان الحساب 8A-2. |
 | `PHASE8B.md` | توثيق الإشعارات والتشغيل وCI وأوامر migrations. |
+| `PHASE8C_API.md` | API حسابات الموظفين. |
 | `STRUCTURE_REPORT.md` | وصف الهيكل والميزات والمراحل الحالية. |
+| `openapi.json` | مستند OpenAPI المصدّر من التطبيق. |
 | `package-decisions.md` | أسباب اختيار الحزم وإصدارات `Directory.Packages.props` الحالية. |
 
 ### تشغيل محلي
 
-المتطلبات: .NET 10 SDK؛ SQL Server محلي أو Docker عند الحاجة؛ Docker daemon لتشغيل اختبارات SQL Server.
+المتطلبات: .NET 10 SDK وSQL Server محلي أو Docker. خطوات الإعداد في [README](../README.md).
 
 ```powershell
 dotnet tool restore
@@ -517,10 +552,11 @@ dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.cspr
 dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api
 ```
 
-لتشغيل SQL Server tests بعد تشغيل Docker:
+لتشغيل SQL Server tests على instance موجود (احذف سطر `SQLSERVER_TEST_CONNECTION` لاستخدام Testcontainers مع Docker):
 
 ```powershell
 $env:RUN_SQLSERVER_TESTS = 'true'
+$env:SQLSERVER_TEST_CONNECTION = 'Server=localhost\SQLEXPRESS;Trusted_Connection=True;TrustServerCertificate=True'
 dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.csproj --filter "Category=SqlServer"
 ```
 
@@ -540,12 +576,12 @@ Swagger في Development عبر `/swagger`. لا تستخدم إعدادات Com
 
 ### سجل التحقق
 
-الأوامر التالية نُفذت بعد إصلاحات التحقق. اختبارات SQL Server تتخطى نفسها افتراضياً عند عدم ضبط `RUN_SQLSERVER_TESTS=true`؛ Docker CLI غير متاح في هذه البيئة.
+الأوامر التالية نُفذت بتاريخ 2026-12-31. اختبارات SQL Server عملت على SQLEXPRESS محلي عبر `SQLSERVER_TEST_CONNECTION`.
 
 | الأمر | النتيجة |
 |---|---|
-| `dotnet build MoneyGrowth.slnx -warnaserror` | نجاح؛ 0 warnings، 0 errors. |
-| `dotnet test tests\MoneyGrowth.UnitTests\MoneyGrowth.UnitTests.csproj --no-build` | نجاح: 78 Passed، 0 Failed، 0 Skipped، 78 Total. |
-| `dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.csproj --no-build` | نجاح: 86 Passed، 0 Failed، 10 Skipped، 96 Total. العشرة هي اختبارات SQL Server gated المعتمدة على Testcontainers. |
+| `dotnet build MoneyGrowth.slnx -warnaserror --no-incremental` | نجاح؛ 0 warnings، 0 errors. |
+| `dotnet test tests\MoneyGrowth.UnitTests\MoneyGrowth.UnitTests.csproj --no-build` | نجاح: 85 Passed، 0 Failed، 0 Skipped، 85 Total. |
+| `dotnet test tests\MoneyGrowth.IntegrationTests\MoneyGrowth.IntegrationTests.csproj --no-build` | نجاح: 135 Passed، 0 Failed، 28 Skipped، 163 Total. المتخطاة هي اختبارات SQL Server، ونتيجتها في السطر التالي. |
+| الأمر نفسه مع `--filter "Category=SqlServer"` و`RUN_SQLSERVER_TESTS=true` | نجاح: 28 Passed، 0 Failed، 0 Skipped، 28 Total. نُفذت على ثلاثة أجزاء. |
 | `dotnet ef migrations has-pending-model-changes --project src\MoneyGrowth.Api` | نجاح؛ `No changes have been made to the model since the last migration.` |
-

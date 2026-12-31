@@ -97,10 +97,9 @@ Next steps:
   1. Run the API:      dotnet run --project src/MoneyGrowth.Api --launch-profile http
   2. Open Swagger:     http://localhost:5080/swagger
   3. Try auth calls:   requests.http (VS Code REST Client / Rider / Visual Studio)
-  4. Add a feature:    see "Adding a feature" in README.md
 
-Development uses SQL Server LocalDB on Windows (ConnectionStrings:DefaultConnection in
-appsettings.Development.json). On macOS/Linux point the connection string at a SQL Server container.
+The API needs a SQL Server connection string (ConnectionStrings:DefaultConnection). This script
+does not set one; see "Run locally" in README.md.
 MSG
 
 if [ "$RUN" -eq 1 ]; then
