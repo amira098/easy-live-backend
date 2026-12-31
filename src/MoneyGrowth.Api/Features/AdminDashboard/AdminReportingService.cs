@@ -18,6 +18,7 @@ public sealed class AdminReportingService(
     IOptions<ReportsSettings> settings) : IAdminReportingService
 {
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
+    private const string AllCategories = "All categories";
 
     public async Task<AdminDashboardResponse> GetDashboardAsync(
         DateOnly? from,
@@ -36,90 +37,36 @@ public sealed class AdminReportingService(
 
         ReportDateRange range = ReportDateRange.Resolve(from, to, timeProvider);
         DateTimeOffset now = timeProvider.GetUtcNow();
-        int newUsers = await CountUsersInRangeAsync(range, ct);
+        int newUsers = await db.Users.AsNoTracking().CountAsync(user =>
+            user.CreatedAt >= range.UtcPeriod.Start &&
+            user.CreatedAt < range.UtcPeriod.End,
+            ct);
         PendingSalesMetric pendingSales = await GetPendingSalesAsync(range, ct);
 
-        int activatedCardCount = 0;
-        decimal revenue = 0m;
-        var plans = new Dictionary<Guid, PlanAggregate>();
-        await foreach (SalesReportRow row in EnumerateSalesRowsAsync(range, ct)
-            .WithCancellation(ct))
-        {
-            activatedCardCount += row.ActivatedCardCount;
-            revenue += row.Revenue;
-            if (plans.TryGetValue(row.PlanId, out PlanAggregate? aggregate))
-            {
-                plans[row.PlanId] = aggregate with
-                {
-                    ActivatedCardCount = aggregate.ActivatedCardCount + row.ActivatedCardCount,
-                    Revenue = aggregate.Revenue + row.Revenue
-                };
-            }
-            else
-            {
-                plans.Add(row.PlanId, new PlanAggregate(
-                    row.PlanId,
-                    row.PlanName,
-                    row.ActivatedCardCount,
-                    row.Revenue));
-            }
-        }
+        IQueryable<UserCard> soldCards = SoldCardsQuery(range);
+        ReportTotals sales = await GetSalesTotalsAsync(soldCards, ct);
+        List<TopPlanMetric> topPlans = await GetTopPlansAsync(soldCards, limit, ct);
 
-        var providers = new Dictionary<Guid, ProviderAggregate>();
-        var categories = new Dictionary<Guid, CategoryAggregate>();
-        var redemptionMetrics = new RedemptionMetricAccumulator();
-        await foreach (RedemptionReportRow row in EnumerateRedemptionRowsAsync(
-            CreateExecution("redemptions", new AdminReportFilters(
-                range.From,
-                range.To,
-                1,
-                1)),
-            includeReversed: false,
-            providerId: null,
-            branchId: null,
-            categoryId: null,
-            cashierUserId: null,
-            status: null,
-            ct).WithCancellation(ct))
-        {
-            if (AdminDashboardMetricCalculator.IncludesRedemption(row.Status, includeReversed: false))
-            {
-                redemptionMetrics.Add(row.Status, row.RedeemedValue, row.RedemptionCount);
-                AddProviderAggregate(providers, row);
-                AddCategoryAggregate(categories, row);
-            }
-        }
-
-        decimal redeemedValue = redemptionMetrics.RedeemedValue;
-        int redemptionCount = redemptionMetrics.RedemptionCount;
-        decimal redeemedFromCancelledCards = await GetRedeemedFromCancelledCardsAsync(range, ct);
+        IQueryable<Redemption> redemptions = RedemptionsQuery(range, new AdminReportFilters(null, null, null, null));
+        ReportTotals redeemed = await GetRedemptionTotalsAsync(redemptions, ct);
+        List<TopProviderMetric> topProviders = await GetTopProvidersAsync(redemptions, limit, ct);
+        List<TopCategoryMetric> topCategories = await GetTopCategoriesAsync(redemptions, limit, ct);
+        decimal redeemedFromCancelledCards = await redemptions
+            .Where(redemption => redemption.Lines.Any(line => line.Allocations.Any(allocation =>
+                allocation.UserCardBalance.UserCard.Status == UserCardStatus.Cancelled)))
+            .SumAsync(redemption => redemption.TotalAmount, ct);
         int activeProviders = await db.Providers.AsNoTracking()
             .CountAsync(provider => provider.IsActive, ct);
         IReadOnlyList<BalanceKindTotal> liability =
             await GetBalanceTotalsByKindAndCategoryAsync(now, ct);
 
-        UtcPeriod expiryWindow = new(now, now.AddDays(30));
-        int expiringCards = 0;
-        var expiringLiability = new LiabilityMetricAccumulator();
-        await foreach (ExpiringCardReportRow card in EnumerateExpiringCardsAsync(
+        IQueryable<UserCard> expiringCards = ExpiringCardsQuery(
             now,
-            expiryWindow,
-            includeEmpty: false,
-            ct).WithCancellation(ct))
-        {
-            expiringCards++;
-            foreach (BalanceKindTotal balance in card.RemainingBalances)
-            {
-                expiringLiability.Add(
-                    balance.Kind,
-                    balance.CategoryId,
-                    balance.CategoryName,
-                    balance.RemainingAmount,
-                    UserCardStatus.Active,
-                    card.ExpiresAt,
-                    now);
-            }
-        }
+            new UtcPeriod(now, now.AddDays(30)),
+            includeEmpty: false);
+        int expiringCardCount = await expiringCards.CountAsync(ct);
+        IReadOnlyList<BalanceKindTotal> expiringLiability =
+            await GetExpiringLiabilityAsync(expiringCards, now, ct);
 
         return new AdminDashboardResponse(
             range.From,
@@ -127,60 +74,30 @@ public sealed class AdminReportingService(
             now,
             newUsers,
             pendingSales,
-            activatedCardCount,
-            SettlementMath.RoundMoney(revenue),
-            SettlementMath.RoundMoney(redeemedValue),
-            redemptionCount,
+            sales.Count,
+            SettlementMath.RoundMoney(sales.Amount),
+            SettlementMath.RoundMoney(redeemed.Amount),
+            redeemed.Count,
             SettlementMath.RoundMoney(redeemedFromCancelledCards),
             activeProviders,
             new DashboardTopList<TopProviderMetric>(
                 "RedeemedValue",
                 "currency",
-                SettlementMath.RoundMoney(redeemedValue),
-                providers.Values
-                    .OrderByDescending(item => item.RedeemedValue)
-                    .ThenByDescending(item => item.RedemptionCount)
-                    .ThenBy(item => item.ProviderName, StringComparer.Ordinal)
-                    .Take(limit)
-                    .Select(item => new TopProviderMetric(
-                        item.ProviderId,
-                        item.ProviderName,
-                        SettlementMath.RoundMoney(item.RedeemedValue),
-                        item.RedemptionCount))
-                    .ToList()),
+                SettlementMath.RoundMoney(redeemed.Amount),
+                topProviders),
             new DashboardTopList<TopCategoryMetric>(
                 "RedeemedValue",
                 "currency",
-                SettlementMath.RoundMoney(redeemedValue),
-                categories.Values
-                    .OrderByDescending(item => item.RedeemedValue)
-                    .ThenByDescending(item => item.RedemptionCount)
-                    .ThenBy(item => item.CategoryName, StringComparer.Ordinal)
-                    .Take(limit)
-                    .Select(item => new TopCategoryMetric(
-                        item.CategoryId,
-                        item.CategoryName,
-                        SettlementMath.RoundMoney(item.RedeemedValue),
-                        item.RedemptionCount))
-                    .ToList()),
+                SettlementMath.RoundMoney(redeemed.Amount),
+                topCategories),
             new DashboardTopList<TopPlanMetric>(
                 "ActivatedCardCount",
                 "cards",
-                activatedCardCount,
-                plans.Values
-                    .OrderByDescending(item => item.ActivatedCardCount)
-                    .ThenByDescending(item => item.Revenue)
-                    .ThenBy(item => item.PlanName, StringComparer.Ordinal)
-                    .Take(limit)
-                    .Select(item => new TopPlanMetric(
-                        item.PlanId,
-                        item.PlanName,
-                        item.ActivatedCardCount,
-                        SettlementMath.RoundMoney(item.Revenue)))
-                    .ToList()),
+                sales.Count,
+                topPlans),
             liability,
-            expiringCards,
-            expiringLiability.ToTotals());
+            expiringCardCount,
+            expiringLiability);
     }
 
     public async Task<AdminReportPage<SalesReportRow>> GetSalesAsync(
@@ -189,33 +106,25 @@ public sealed class AdminReportingService(
     {
         ReportExecution execution = CreateExecution("sales", filters);
         (int page, int pageSize) = Paging.Normalize(filters.Page, filters.PageSize);
-        int skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var items = new List<SalesReportRow>(pageSize);
-        int totalRows = 0;
-        int totalCards = 0;
-        decimal totalRevenue = 0m;
-        await foreach (SalesReportRow row in EnumerateSalesRowsAsync(execution.Range!.Value, ct)
-            .WithCancellation(ct))
-        {
-            if (totalRows >= skip && items.Count < pageSize)
-            {
-                items.Add(row);
-            }
-
-            totalRows++;
-            totalCards += row.ActivatedCardCount;
-            totalRevenue += row.Revenue;
-        }
+        ReportDateRange range = execution.Range!.Value;
+        IQueryable<UserCard> cards = SoldCardsQuery(range);
+        ReportTotals totals = await GetSalesTotalsAsync(cards, ct);
+        IQueryable<SalesGroup> groups = SalesGroupsQuery(range);
+        int totalRows = await groups.CountAsync(ct);
+        List<SalesGroup> items = await OrderSalesGroups(groups)
+            .Skip(Paging.Offset(page, pageSize))
+            .Take(pageSize)
+            .ToListAsync(ct);
 
         return new AdminReportPage<SalesReportRow>(
             Metadata(execution, "ActivatedAt"),
-            items,
+            items.Select(ToSalesRow).ToList(),
             page,
             pageSize,
             totalRows,
             [
-                new ReportMetricTotal("ActivatedCardCount", "cards", totalCards),
-                new ReportMetricTotal("Revenue", "currency", SettlementMath.RoundMoney(totalRevenue))
+                new ReportMetricTotal("ActivatedCardCount", "cards", totals.Count),
+                new ReportMetricTotal("Revenue", "currency", SettlementMath.RoundMoney(totals.Amount))
             ]);
     }
 
@@ -225,40 +134,25 @@ public sealed class AdminReportingService(
     {
         ReportExecution execution = CreateExecution("redemptions", filters);
         (int page, int pageSize) = Paging.Normalize(filters.Page, filters.PageSize);
-        int skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var items = new List<RedemptionReportRow>(pageSize);
-        int totalRows = 0;
-        int totalRedemptions = 0;
-        decimal totalValue = 0m;
-        await foreach (RedemptionReportRow row in EnumerateRedemptionRowsAsync(
-            execution,
-            filters.IncludeReversed,
-            filters.ProviderId,
-            filters.BranchId,
-            filters.CategoryId,
-            filters.CashierUserId,
-            filters.RedemptionStatus,
-            ct).WithCancellation(ct))
-        {
-            if (totalRows >= skip && items.Count < pageSize)
-            {
-                items.Add(row);
-            }
-
-            totalRows++;
-            totalRedemptions += row.RedemptionCount;
-            totalValue += row.RedeemedValue;
-        }
+        ReportDateRange range = execution.Range!.Value;
+        IQueryable<Redemption> redemptions = RedemptionsQuery(range, filters);
+        ReportTotals totals = await GetRedemptionTotalsAsync(redemptions, ct);
+        IQueryable<RedemptionGroup> groups = RedemptionGroupsQuery(range, filters);
+        int totalRows = await groups.CountAsync(ct);
+        List<RedemptionGroup> items = await OrderRedemptionGroups(groups)
+            .Skip(Paging.Offset(page, pageSize))
+            .Take(pageSize)
+            .ToListAsync(ct);
 
         return new AdminReportPage<RedemptionReportRow>(
             Metadata(execution, "CreatedAt"),
-            items,
+            items.Select(ToRedemptionRow).ToList(),
             page,
             pageSize,
             totalRows,
             [
-                new ReportMetricTotal("RedemptionCount", "redemptions", totalRedemptions),
-                new ReportMetricTotal("RedeemedValue", "currency", SettlementMath.RoundMoney(totalValue))
+                new ReportMetricTotal("RedemptionCount", "redemptions", totals.Count),
+                new ReportMetricTotal("RedeemedValue", "currency", SettlementMath.RoundMoney(totals.Amount))
             ]);
     }
 
@@ -275,38 +169,33 @@ public sealed class AdminReportingService(
         }
 
         ReportExecution execution = CreateExecution("balances", filters);
-        DateTimeOffset now = execution.AsOf;
         (int page, int pageSize) = Paging.Normalize(filters.Page, filters.PageSize);
-        int skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var items = new List<BalanceReportRow>(pageSize);
-        var totals = new Dictionary<CardPlanEntitlementKind, decimal>();
-        int totalRows = 0;
-        await foreach (BalanceReportRow row in EnumerateBalanceRowsAsync(
-            filters,
-            execution.Range,
-            now,
-            ct).WithCancellation(ct))
-        {
-            if (totalRows >= skip && items.Count < pageSize)
+        IQueryable<UserCardBalance> balances = BalancesQuery(filters, execution.Range, execution.AsOf);
+        var totals = await balances
+            .GroupBy(balance => balance.Kind)
+            .Select(group => new
             {
-                items.Add(row);
-            }
-
-            totalRows++;
-            totals[row.Kind] = totals.GetValueOrDefault(row.Kind) + row.RemainingAmount;
-        }
+                Kind = group.Key,
+                Count = group.Count(),
+                Amount = group.Sum(balance => balance.RemainingAmount)
+            })
+            .ToListAsync(ct);
+        List<BalanceReportRow> items = await BalanceRowsQuery(balances)
+            .Skip(Paging.Offset(page, pageSize))
+            .Take(pageSize)
+            .ToListAsync(ct);
 
         return new AdminReportPage<BalanceReportRow>(
             Metadata(execution, "ActivatedAt"),
             items,
             page,
             pageSize,
-            totalRows,
+            totals.Sum(total => total.Count),
             Enum.GetValues<CardPlanEntitlementKind>()
                 .Select(kind => new ReportMetricTotal(
                     kind.ToString(),
                     UnitFor(kind),
-                    totals.GetValueOrDefault(kind)))
+                    totals.SingleOrDefault(total => total.Kind == kind)?.Amount ?? 0m))
                 .ToList());
     }
 
@@ -315,31 +204,22 @@ public sealed class AdminReportingService(
         CancellationToken ct)
     {
         ReportExecution execution = CreateExecution("expiring-cards", filters);
-        (int page, int pageSize) = Paging.Normalize(filters.Page, filters.PageSize);
-        int skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var items = new List<ExpiringCardReportRow>(pageSize);
-        int totalRows = 0;
-        await foreach (ExpiringCardReportRow row in EnumerateExpiringCardsAsync(
-            execution.AsOf,
-            execution.ExpiryPeriod!.Value,
-            filters.IncludeEmpty,
-            ct).WithCancellation(ct))
-        {
-            if (totalRows >= skip && items.Count < pageSize)
-            {
-                items.Add(row);
-            }
-
-            totalRows++;
-        }
+        PagedResult<UserCard> cards = await ExpiringCardDetailsQuery(
+                execution.AsOf,
+                execution.ExpiryPeriod!.Value,
+                filters.IncludeEmpty)
+            .ToPagedResultAsync(filters.Page, filters.PageSize, ct);
+        Dictionary<Guid, string> categoryNames = await GetCategoryNamesAsync(ct);
 
         return new AdminReportPage<ExpiringCardReportRow>(
             Metadata(execution, "ExpiresAt"),
-            items,
-            page,
-            pageSize,
-            totalRows,
-            [new ReportMetricTotal("ExpiringCards", "cards", totalRows)]);
+            cards.Items
+                .Select(card => ToExpiringCardRow(card, execution.AsOf, categoryNames))
+                .ToList(),
+            cards.Page,
+            cards.PageSize,
+            cards.TotalCount,
+            [new ReportMetricTotal("ExpiringCards", "cards", cards.TotalCount)]);
     }
 
     public async Task<AdminReportPage<SettlementSummaryReportRow>> GetSettlementSummaryAsync(
@@ -347,36 +227,32 @@ public sealed class AdminReportingService(
         CancellationToken ct)
     {
         ReportExecution execution = CreateExecution("settlements-summary", filters);
-        List<SettlementSummaryReportRow> rows = await GetSettlementSummaryRowsAsync(
+        IQueryable<Settlement> settlements = SettlementsQuery(
             execution.Range!.Value,
             filters.ProviderId,
-            filters.Status,
-            ct);
-        (int page, int pageSize) = Paging.Normalize(filters.Page, filters.PageSize);
-        List<SettlementSummaryReportRow> ordered = rows
-            .OrderBy(row => row.ProviderName)
-            .ThenBy(row => row.Status)
-            .ToList();
-        int totalRows = ordered.Count;
-        List<SettlementSummaryReportRow> items = ordered
-            .Skip((int)Math.Min((long)(page - 1) * pageSize, int.MaxValue))
-            .Take(pageSize)
-            .ToList();
+            filters.Status);
+        decimal totalAmount = await settlements.SumAsync(settlement => settlement.TotalAmount, ct);
+        decimal unpaidAmount = await settlements
+            .Where(settlement => settlement.Status != SettlementStatus.Paid)
+            .SumAsync(settlement => settlement.TotalAmount, ct);
+
+        // Status is stored as text, so its workflow order has to be spelled out.
+        PagedResult<SettlementSummaryGroup> groups = await SettlementGroupsQuery(settlements)
+            .OrderBy(group => group.ProviderName)
+            .ThenBy(group => group.Status == SettlementStatus.Draft
+                ? 0
+                : group.Status == SettlementStatus.Approved ? 1 : 2)
+            .ToPagedResultAsync(filters.Page, filters.PageSize, ct);
+
         return new AdminReportPage<SettlementSummaryReportRow>(
             Metadata(execution, "SettlementPeriod"),
-            items,
-            page,
-            pageSize,
-            totalRows,
+            groups.Items.Select(ToSettlementSummaryRow).ToList(),
+            groups.Page,
+            groups.PageSize,
+            groups.TotalCount,
             [
-                new ReportMetricTotal(
-                    "TotalAmount",
-                    "currency",
-                    SettlementMath.RoundMoney(ordered.Sum(row => row.TotalAmount))),
-                new ReportMetricTotal(
-                    "UnpaidAmountOwed",
-                    "currency",
-                    SettlementMath.RoundMoney(ordered.Sum(row => row.UnpaidAmountOwed)))
+                new ReportMetricTotal("TotalAmount", "currency", SettlementMath.RoundMoney(totalAmount)),
+                new ReportMetricTotal("UnpaidAmountOwed", "currency", SettlementMath.RoundMoney(unpaidAmount))
             ]);
     }
 
@@ -614,167 +490,78 @@ public sealed class AdminReportingService(
         await writer.FlushAsync(ct);
     }
 
-    private async Task<int> CountUsersInRangeAsync(ReportDateRange range, CancellationToken ct)
-    {
-        IQueryable<AppUser> query = db.Users.AsNoTracking();
-        if (!IsSqlite)
-        {
-            return await query.CountAsync(user =>
-                user.CreatedAt >= range.UtcPeriod.Start &&
-                user.CreatedAt < range.UtcPeriod.End,
-                ct);
-        }
-
-        int count = 0;
-        await foreach (AppUser user in query.AsAsyncEnumerable().WithCancellation(ct))
-        {
-            if (Contains(range.UtcPeriod, user.CreatedAt))
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
-
-    private IAsyncEnumerable<SalesReportRow> GetSalesCsvRowsAsync(
+    private async IAsyncEnumerable<SalesReportRow> GetSalesCsvRowsAsync(
         ReportMetadata metadata,
-        CancellationToken ct)
-        => EnumerateSalesRowsAsync(ResolveMetadataRange(metadata), ct);
-
-    private IAsyncEnumerable<RedemptionReportRow> GetRedemptionsCsvRowsAsync(
-        AdminReportFilters filters,
-        ReportMetadata metadata,
-        CancellationToken ct)
+        [EnumeratorCancellation] CancellationToken ct)
     {
         ReportDateRange range = ResolveMetadataRange(metadata);
-        var execution = new ReportExecution(
-            range,
-            metadata.AsOf ?? timeProvider.GetUtcNow(),
-            null,
-            range.From,
-            range.To);
-        return EnumerateRedemptionRowsAsync(
-            execution,
-            filters.IncludeReversed,
-            filters.ProviderId,
-            filters.BranchId,
-            filters.CategoryId,
-            filters.CashierUserId,
-            filters.RedemptionStatus,
-            ct);
+        await foreach (SalesGroup group in OrderSalesGroups(SalesGroupsQuery(range))
+            .AsAsyncEnumerable()
+            .WithCancellation(ct))
+        {
+            yield return ToSalesRow(group);
+        }
+    }
+
+    private async IAsyncEnumerable<RedemptionReportRow> GetRedemptionsCsvRowsAsync(
+        AdminReportFilters filters,
+        ReportMetadata metadata,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        ReportDateRange range = ResolveMetadataRange(metadata);
+        await foreach (RedemptionGroup group in OrderRedemptionGroups(RedemptionGroupsQuery(range, filters))
+            .AsAsyncEnumerable()
+            .WithCancellation(ct))
+        {
+            yield return ToRedemptionRow(group);
+        }
     }
 
     private IAsyncEnumerable<BalanceReportRow> GetBalancesCsvRowsAsync(
         AdminReportFilters filters,
         ReportMetadata metadata,
         CancellationToken ct)
-        => EnumerateBalanceRowsAsync(
-            filters,
-            ReportDateRange.ResolveOptional(metadata.From, metadata.To, timeProvider),
-            metadata.AsOf ?? timeProvider.GetUtcNow(),
-            ct);
+        => BalanceRowsQuery(BalancesQuery(
+                filters,
+                ReportDateRange.ResolveOptional(metadata.From, metadata.To, timeProvider),
+                metadata.AsOf ?? timeProvider.GetUtcNow()))
+            .AsAsyncEnumerable();
 
-    private IAsyncEnumerable<ExpiringCardReportRow> GetExpiringCardsCsvRowsAsync(
+    private async IAsyncEnumerable<ExpiringCardReportRow> GetExpiringCardsCsvRowsAsync(
         AdminReportFilters filters,
         ReportMetadata metadata,
-        CancellationToken ct)
+        [EnumeratorCancellation] CancellationToken ct)
     {
         DateTimeOffset asOf = metadata.AsOf ?? timeProvider.GetUtcNow();
         UtcPeriod window = filters.From is not null || filters.To is not null
             ? ResolveMetadataRange(metadata).UtcPeriod
             : new UtcPeriod(asOf, asOf.AddDays(filters.Days ?? 30));
-        return EnumerateExpiringCardsAsync(asOf, window, filters.IncludeEmpty, ct);
-    }
-
-    private IAsyncEnumerable<SettlementSummaryReportRow> GetSettlementSummaryCsvRowsAsync(
-        AdminReportFilters filters,
-        ReportMetadata metadata,
-        CancellationToken ct)
-        => EnumerateSettlementSummaryRowsAsync(
-            ResolveMetadataRange(metadata),
-            filters.ProviderId,
-            filters.Status,
-            ct);
-
-    private async IAsyncEnumerable<SettlementSummaryReportRow> EnumerateSettlementSummaryRowsAsync(
-        ReportDateRange range,
-        Guid? providerId,
-        SettlementStatus? status,
-        [EnumeratorCancellation] CancellationToken ct)
-    {
-        if (IsSqlite)
-        {
-            foreach (SettlementSummaryReportRow row in await GetSettlementSummaryRowsAsync(
-                range,
-                providerId,
-                status,
-                ct))
-            {
-                yield return row;
-            }
-
-            yield break;
-        }
-
-        await foreach (SettlementSummaryReportRow row in SettlementSummaryQuery(range, providerId, status)
+        Dictionary<Guid, string> categoryNames = await GetCategoryNamesAsync(ct);
+        await foreach (UserCard card in ExpiringCardDetailsQuery(asOf, window, filters.IncludeEmpty)
             .AsAsyncEnumerable()
             .WithCancellation(ct))
         {
-            yield return row;
+            yield return ToExpiringCardRow(card, asOf, categoryNames);
         }
     }
 
-    private async Task<List<SettlementSummaryReportRow>> GetSettlementSummaryRowsAsync(
-        ReportDateRange range,
-        Guid? providerId,
-        SettlementStatus? status,
-        CancellationToken ct)
+    private async IAsyncEnumerable<SettlementSummaryReportRow> GetSettlementSummaryCsvRowsAsync(
+        AdminReportFilters filters,
+        ReportMetadata metadata,
+        [EnumeratorCancellation] CancellationToken ct)
     {
-        if (!IsSqlite)
+        IQueryable<Settlement> settlements = SettlementsQuery(
+            ResolveMetadataRange(metadata),
+            filters.ProviderId,
+            filters.Status);
+        await foreach (SettlementSummaryGroup group in SettlementGroupsQuery(settlements)
+            .OrderBy(group => group.ProviderName)
+            .ThenBy(group => group.Status)
+            .AsAsyncEnumerable()
+            .WithCancellation(ct))
         {
-            return await SettlementSummaryQuery(range, providerId, status)
-                .ToListAsync(ct);
+            yield return ToSettlementSummaryRow(group);
         }
-
-        IQueryable<Settlement> query = db.Settlements.AsNoTracking()
-            .Where(settlement =>
-                !settlement.IsDeleted &&
-                settlement.PeriodStart <= range.To &&
-                settlement.PeriodEnd >= range.From);
-        if (providerId is { } selectedProvider)
-        {
-            query = query.Where(settlement => settlement.ProviderId == selectedProvider);
-        }
-
-        if (status is { } selectedStatus)
-        {
-            query = query.Where(settlement => settlement.Status == selectedStatus);
-        }
-
-        List<SettlementSummaryEvent> events = await (
-            from settlement in query
-            join provider in db.Providers.AsNoTracking()
-                on settlement.ProviderId equals provider.Id
-            select new SettlementSummaryEvent(
-                settlement.ProviderId,
-                provider.Name,
-                settlement.Status,
-                settlement.TotalAmount))
-            .ToListAsync(ct);
-
-        return events
-            .GroupBy(item => (item.ProviderId, item.ProviderName, item.Status))
-            .Select(group => new SettlementSummaryReportRow(
-                group.Key.ProviderId,
-                group.Key.ProviderName,
-                group.Key.Status,
-                group.Count(),
-                group.Sum(item => item.TotalAmount),
-                group.Key.Status == SettlementStatus.Paid
-                    ? 0m
-                    : group.Sum(item => item.TotalAmount)))
-            .ToList();
     }
 
     private ReportDateRange ResolveMetadataRange(ReportMetadata metadata)
@@ -791,460 +578,503 @@ public sealed class AdminReportingService(
         ReportDateRange range,
         CancellationToken ct)
     {
-        IQueryable<UserCard> cards = db.UserCards.AsNoTracking()
-            .Where(card => card.Status == UserCardStatus.PendingPayment);
-        if (!IsSqlite)
-        {
-            cards = cards.Where(card =>
+        var pending = await db.UserCards.AsNoTracking()
+            .Where(card =>
+                card.Status == UserCardStatus.PendingPayment &&
                 card.PurchasedAt >= range.UtcPeriod.Start &&
-                card.PurchasedAt < range.UtcPeriod.End);
-        }
-
-        IQueryable<PendingCardEvent> query = cards
-            .Select(card => new PendingCardEvent(card.PurchasedAt, card.PricePaid));
-
-        int count = 0;
-        decimal amount = 0m;
-        await foreach (PendingCardEvent card in query.AsAsyncEnumerable().WithCancellation(ct))
-        {
-            if (Contains(range.UtcPeriod, card.PurchasedAt))
-            {
-                count++;
-                amount += card.PricePaid;
-            }
-        }
-
-        return new PendingSalesMetric(count, SettlementMath.RoundMoney(amount));
+                card.PurchasedAt < range.UtcPeriod.End)
+            .GroupBy(_ => 1)
+            .Select(group => new { Count = group.Count(), Amount = group.Sum(card => card.PricePaid) })
+            .FirstOrDefaultAsync(ct);
+        return new PendingSalesMetric(
+            pending?.Count ?? 0,
+            SettlementMath.RoundMoney(pending?.Amount ?? 0m));
     }
 
-    private async Task<decimal> GetRedeemedFromCancelledCardsAsync(
-        ReportDateRange range,
+    /// <summary>Must match <see cref="AdminDashboardMetricCalculator.IncludesRevenueCard"/>.</summary>
+    private IQueryable<UserCard> SoldCardsQuery()
+        => db.UserCards.AsNoTracking()
+            .Where(card => card.Status == UserCardStatus.Active || card.Status == UserCardStatus.Expired);
+
+    private IQueryable<UserCard> SoldCardsQuery(ReportDateRange range)
+        => SoldCardsQuery()
+            .Where(card =>
+                card.ActivatedAt >= range.UtcPeriod.Start &&
+                card.ActivatedAt < range.UtcPeriod.End);
+
+    private static async Task<ReportTotals> GetSalesTotalsAsync(
+        IQueryable<UserCard> cards,
+        CancellationToken ct)
+        => await cards
+            .GroupBy(_ => 1)
+            .Select(group => new ReportTotals(group.Count(), group.Sum(card => card.PricePaid)))
+            .FirstOrDefaultAsync(ct) ?? ReportTotals.Empty;
+
+    private async Task<List<TopPlanMetric>> GetTopPlansAsync(
+        IQueryable<UserCard> soldCards,
+        int limit,
         CancellationToken ct)
     {
-        IQueryable<Redemption> query = db.Redemptions.AsNoTracking()
-            .Include(redemption => redemption.Lines)
-                .ThenInclude(line => line.Allocations)
-                    .ThenInclude(allocation => allocation.UserCardBalance)
-                        .ThenInclude(balance => balance.UserCard)
-            .AsSplitQuery()
-            .Where(redemption => redemption.Status == RedemptionStatus.Completed);
-        if (!IsSqlite)
-        {
-            query = query.Where(redemption =>
+        string ordinal = db.OrdinalCollation;
+        var plans = await soldCards
+            .GroupBy(card => card.CardPlanId)
+            .Select(group => new
+            {
+                PlanId = group.Key,
+                Count = group.Count(),
+                Revenue = group.Sum(card => card.PricePaid)
+            })
+            .Select(plan => new
+            {
+                plan.PlanId,
+                plan.Count,
+                plan.Revenue,
+                // The name is a snapshot on each card, so a renamed plan is listed under its first name in the range.
+                Name = soldCards
+                    .Where(card => card.CardPlanId == plan.PlanId)
+                    .OrderBy(card => card.ActivatedAt)
+                    .ThenBy(card => card.Id)
+                    .Select(card => card.PlanName)
+                    .First()
+            })
+            .OrderByDescending(plan => plan.Count)
+            .ThenByDescending(plan => plan.Revenue)
+            .ThenBy(plan => EF.Functions.Collate(plan.Name, ordinal))
+            .ThenBy(plan => plan.PlanId)
+            .Take(limit)
+            .ToListAsync(ct);
+        return plans
+            .Select(plan => new TopPlanMetric(
+                plan.PlanId,
+                plan.Name,
+                plan.Count,
+                SettlementMath.RoundMoney(plan.Revenue)))
+            .ToList();
+    }
+
+    /// <summary>Must match <see cref="AdminDashboardMetricCalculator.IncludesRedemption"/>.</summary>
+    private IQueryable<Redemption> RedemptionsQuery(ReportDateRange range, AdminReportFilters filters)
+        => RedemptionsQuery(filters)
+            .Where(redemption =>
                 redemption.CreatedAt >= range.UtcPeriod.Start &&
                 redemption.CreatedAt < range.UtcPeriod.End);
-        }
 
-        decimal total = 0m;
-        await foreach (Redemption redemption in query.AsAsyncEnumerable().WithCancellation(ct))
+    private IQueryable<Redemption> RedemptionsQuery(AdminReportFilters filters)
+    {
+        IQueryable<Redemption> redemptions = db.Redemptions.AsNoTracking();
+        if (!filters.IncludeReversed)
         {
-            if (Contains(range.UtcPeriod, redemption.CreatedAt) &&
-                redemption.Lines
-                    .SelectMany(line => line.Allocations)
-                    .Any(allocation =>
-                        allocation.UserCardBalance.UserCard.Status == UserCardStatus.Cancelled))
-            {
-                total += redemption.TotalAmount;
-            }
+            redemptions = redemptions.Where(redemption => redemption.Status == RedemptionStatus.Completed);
         }
 
-        return SettlementMath.RoundMoney(total);
+        if (filters.ProviderId is { } providerId)
+        {
+            redemptions = redemptions.Where(redemption => redemption.ProviderId == providerId);
+        }
+
+        if (filters.BranchId is { } branchId)
+        {
+            redemptions = redemptions.Where(redemption => redemption.BranchId == branchId);
+        }
+
+        if (filters.CategoryId is { } categoryId)
+        {
+            redemptions = redemptions.Where(redemption => redemption.Provider.CategoryId == categoryId);
+        }
+
+        if (filters.CashierUserId is { } cashierUserId)
+        {
+            redemptions = redemptions.Where(redemption => redemption.CashierUserId == cashierUserId);
+        }
+
+        if (filters.RedemptionStatus is { } status)
+        {
+            redemptions = redemptions.Where(redemption => redemption.Status == status);
+        }
+
+        return redemptions;
+    }
+
+    private static async Task<ReportTotals> GetRedemptionTotalsAsync(
+        IQueryable<Redemption> redemptions,
+        CancellationToken ct)
+        => await redemptions
+            .GroupBy(_ => 1)
+            .Select(group => new ReportTotals(
+                group.Count(),
+                group.Sum(redemption => redemption.TotalAmount)))
+            .FirstOrDefaultAsync(ct) ?? ReportTotals.Empty;
+
+    private async Task<List<TopProviderMetric>> GetTopProvidersAsync(
+        IQueryable<Redemption> redemptions,
+        int limit,
+        CancellationToken ct)
+    {
+        string ordinal = db.OrdinalCollation;
+        var providers = await redemptions
+            .GroupBy(redemption => new { redemption.ProviderId, redemption.Provider.Name })
+            .Select(group => new
+            {
+                group.Key.ProviderId,
+                group.Key.Name,
+                Value = group.Sum(redemption => redemption.TotalAmount),
+                Count = group.Count()
+            })
+            .OrderByDescending(provider => provider.Value)
+            .ThenByDescending(provider => provider.Count)
+            .ThenBy(provider => EF.Functions.Collate(provider.Name, ordinal))
+            .Take(limit)
+            .ToListAsync(ct);
+        return providers
+            .Select(provider => new TopProviderMetric(
+                provider.ProviderId,
+                provider.Name,
+                SettlementMath.RoundMoney(provider.Value),
+                provider.Count))
+            .ToList();
+    }
+
+    private async Task<List<TopCategoryMetric>> GetTopCategoriesAsync(
+        IQueryable<Redemption> redemptions,
+        int limit,
+        CancellationToken ct)
+    {
+        string ordinal = db.OrdinalCollation;
+        var categories = await redemptions
+            .GroupBy(redemption => new { redemption.Provider.CategoryId, redemption.Provider.Category.Name })
+            .Select(group => new
+            {
+                group.Key.CategoryId,
+                group.Key.Name,
+                Value = group.Sum(redemption => redemption.TotalAmount),
+                Count = group.Count()
+            })
+            .OrderByDescending(category => category.Value)
+            .ThenByDescending(category => category.Count)
+            .ThenBy(category => EF.Functions.Collate(category.Name, ordinal))
+            .Take(limit)
+            .ToListAsync(ct);
+        return categories
+            .Select(category => new TopCategoryMetric(
+                category.CategoryId,
+                category.Name,
+                SettlementMath.RoundMoney(category.Value),
+                category.Count))
+            .ToList();
     }
 
     private async Task<IReadOnlyList<BalanceKindTotal>> GetBalanceTotalsByKindAndCategoryAsync(
         DateTimeOffset now,
         CancellationToken ct)
     {
+        var groups = await (
+            from balance in BalancesQuery(new AdminReportFilters(null, null, null, null), range: null, now)
+            join category in db.Categories.AsNoTracking()
+                on balance.CategoryId equals (Guid?)category.Id into categories
+            from category in categories.DefaultIfEmpty()
+            group balance.RemainingAmount by new
+            {
+                balance.Kind,
+                balance.CategoryId,
+                CategoryName = category == null ? AllCategories : category.Name
+            }
+            into grouped
+            select new { grouped.Key, Amount = grouped.Sum() })
+            .ToListAsync(ct);
+
         var totals = new LiabilityMetricAccumulator();
-        await foreach (BalanceReportRow row in EnumerateBalanceRowsAsync(
-            new AdminReportFilters(null, null, 1, 1),
-            null,
-            now,
-            ct).WithCancellation(ct))
+        foreach (var group in groups)
         {
             totals.Add(
-                row.Kind,
-                row.CategoryId,
-                row.CategoryName,
-                row.RemainingAmount,
+                group.Key.Kind,
+                group.Key.CategoryId,
+                group.Key.CategoryName,
+                group.Amount,
                 UserCardStatus.Active,
-                row.ExpiresAt,
+                expiresAt: null,
                 now);
         }
 
         return totals.ToTotals();
     }
 
-    private async IAsyncEnumerable<SalesReportRow> EnumerateSalesRowsAsync(
-        ReportDateRange range,
-        [EnumeratorCancellation] CancellationToken ct)
+    private async Task<IReadOnlyList<BalanceKindTotal>> GetExpiringLiabilityAsync(
+        IQueryable<UserCard> expiringCards,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
-        IQueryable<SaleEvent> BuildQuery(IQueryable<UserCard> cards) =>
-            from card in cards
-            join category in db.Categories.AsNoTracking()
-                on card.CategoryId equals (Guid?)category.Id into categoryRows
-            from category in categoryRows.DefaultIfEmpty()
-            where card.ActivatedAt != null &&
-                (card.Status == UserCardStatus.Active || card.Status == UserCardStatus.Expired)
-            select new SaleEvent(
-                card.ActivatedAt!.Value,
-                card.Status,
-                card.CardPlanGroupId,
-                card.GroupName,
-                card.CardPlanId,
-                card.PlanName,
-                card.CategoryId,
-                category == null ? "All categories" : category.Name,
-                card.PricePaid);
+        var groups = await expiringCards
+            .SelectMany(card => card.Balances)
+            .Where(balance => balance.RemainingAmount > 0m)
+            .GroupBy(balance => new { balance.Kind, balance.CategoryId })
+            .Select(group => new { group.Key, Amount = group.Sum(balance => balance.RemainingAmount) })
+            .ToListAsync(ct);
+        Dictionary<Guid, string> categoryNames = await GetCategoryNamesAsync(ct);
 
-        for (DateOnly day = range.From; day <= range.To; day = day.AddDays(1))
+        var totals = new LiabilityMetricAccumulator();
+        foreach (var group in groups)
         {
-            UtcPeriod dayPeriod = CairoPeriodResolver.GetCalendarDays(day, 1);
-            IQueryable<UserCard> dayCards = db.UserCards.AsNoTracking();
-            if (!IsSqlite)
-            {
-                dayCards = dayCards.Where(item =>
-                    item.ActivatedAt >= dayPeriod.Start &&
-                    item.ActivatedAt < dayPeriod.End);
-            }
-
-            IQueryable<SaleEvent> query = BuildQuery(dayCards);
-
-            var aggregates = new Dictionary<SalesGroupKey, (int Count, decimal Revenue)>();
-            await foreach (SaleEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
-            {
-                if (!AdminDashboardMetricCalculator.IncludesRevenueCard(item.Status) ||
-                    !Contains(dayPeriod, item.ActivatedAt) ||
-                    CairoPeriodResolver.CairoDate(item.ActivatedAt) != day)
-                {
-                    continue;
-                }
-
-                var key = new SalesGroupKey(
-                    item.PlanGroupId,
-                    item.PlanGroupName,
-                    item.PlanId,
-                    item.PlanName,
-                    item.CategoryId,
-                    item.CategoryName);
-                (int count, decimal amount) = aggregates.GetValueOrDefault(key);
-                aggregates[key] = (count + 1, amount + item.PricePaid);
-            }
-
-            foreach (KeyValuePair<SalesGroupKey, (int Count, decimal Revenue)> pair in aggregates
-                .OrderBy(item => item.Key.PlanGroupName, StringComparer.Ordinal)
-                .ThenBy(item => item.Key.PlanName, StringComparer.Ordinal)
-                .ThenBy(item => item.Key.CategoryName, StringComparer.Ordinal))
-            {
-                yield return new SalesReportRow(
-                    day,
-                    pair.Key.PlanGroupId,
-                    pair.Key.PlanGroupName,
-                    pair.Key.PlanId,
-                    pair.Key.PlanName,
-                    pair.Key.CategoryId,
-                    pair.Key.CategoryName,
-                    pair.Value.Count,
-                    SettlementMath.RoundMoney(pair.Value.Revenue));
-            }
+            totals.Add(
+                group.Key.Kind,
+                group.Key.CategoryId,
+                CategoryName(group.Key.CategoryId, categoryNames),
+                group.Amount,
+                UserCardStatus.Active,
+                expiresAt: null,
+                now);
         }
+
+        return totals.ToTotals();
     }
 
-    private async IAsyncEnumerable<RedemptionReportRow> EnumerateRedemptionRowsAsync(
-        ReportExecution execution,
-        bool includeReversed,
-        Guid? providerId,
-        Guid? branchId,
-        Guid? categoryId,
-        Guid? cashierUserId,
-        RedemptionStatus? status,
-        [EnumeratorCancellation] CancellationToken ct)
+    /// <summary>
+    /// The days alone limit the range. Repeating the whole range as a filter makes SQL Server read all of it for
+    /// every day.
+    /// </summary>
+    private IQueryable<SalesGroup> SalesGroupsQuery(ReportDateRange range)
+        => from row in db.CairoDays(range.From, range.To).JoinRows(
+               db,
+               day => SoldCardsQuery().Where(card => card.ActivatedAt >= day.Start && card.ActivatedAt < day.End))
+           let card = row.Row
+           join category in db.Categories.AsNoTracking()
+               on card.CategoryId equals (Guid?)category.Id into categoryRows
+           from category in categoryRows.DefaultIfEmpty()
+           group card by new
+           {
+               row.DayStart,
+               card.CardPlanGroupId,
+               card.GroupName,
+               card.CardPlanId,
+               card.PlanName,
+               card.CategoryId,
+               CategoryName = category == null ? AllCategories : category.Name
+           }
+           into grouped
+           select new SalesGroup
+           {
+               DayStart = grouped.Key.DayStart,
+               PlanGroupId = grouped.Key.CardPlanGroupId,
+               PlanGroupName = grouped.Key.GroupName,
+               PlanId = grouped.Key.CardPlanId,
+               PlanName = grouped.Key.PlanName,
+               CategoryId = grouped.Key.CategoryId,
+               CategoryName = grouped.Key.CategoryName,
+               Count = grouped.Count(),
+               Revenue = grouped.Sum(card => card.PricePaid)
+           };
+
+    private IQueryable<SalesGroup> OrderSalesGroups(IQueryable<SalesGroup> groups)
     {
-        ReportDateRange range = execution.Range!.Value;
-        IQueryable<Redemption> redemptionQuery = db.Redemptions.AsNoTracking()
-            .Where(redemption => redemption.Status == RedemptionStatus.Completed ||
-                (includeReversed && redemption.Status == RedemptionStatus.Reversed));
-        if (providerId is { } selectedProvider)
-        {
-            redemptionQuery = redemptionQuery.Where(redemption => redemption.ProviderId == selectedProvider);
-        }
-
-        if (branchId is { } selectedBranch)
-        {
-            redemptionQuery = redemptionQuery.Where(redemption => redemption.BranchId == selectedBranch);
-        }
-
-        if (cashierUserId is { } selectedCashier)
-        {
-            redemptionQuery = redemptionQuery.Where(redemption => redemption.CashierUserId == selectedCashier);
-        }
-
-        if (status is { } selectedStatus)
-        {
-            redemptionQuery = redemptionQuery.Where(redemption => redemption.Status == selectedStatus);
-        }
-
-        IQueryable<RedemptionEvent> BuildQuery(IQueryable<Redemption> redemptions) =>
-            from redemption in redemptions
-            join provider in db.Providers.AsNoTracking() on redemption.ProviderId equals provider.Id
-            join branch in db.Branches.AsNoTracking() on redemption.BranchId equals branch.Id
-            join category in db.Categories.AsNoTracking() on provider.CategoryId equals category.Id
-            where categoryId == null || provider.CategoryId == categoryId
-            select new RedemptionEvent(
-                redemption.CreatedAt,
-                redemption.ProviderId,
-                provider.Name,
-                redemption.BranchId,
-                branch.Name,
-                provider.CategoryId,
-                category.Name,
-                redemption.CashierUserId,
-                redemption.Status,
-                redemption.TotalAmount);
-
-        for (DateOnly day = range.From; day <= range.To; day = day.AddDays(1))
-        {
-            UtcPeriod dayPeriod = CairoPeriodResolver.GetCalendarDays(day, 1);
-            IQueryable<Redemption> dayRedemptions = redemptionQuery;
-            if (!IsSqlite)
-            {
-                dayRedemptions = dayRedemptions.Where(item =>
-                    item.CreatedAt >= dayPeriod.Start &&
-                    item.CreatedAt < dayPeriod.End);
-            }
-
-            IQueryable<RedemptionEvent> query = BuildQuery(dayRedemptions);
-
-            var aggregates = new Dictionary<RedemptionGroupKey, (int Count, decimal Value)>();
-            await foreach (RedemptionEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
-            {
-                if (!AdminDashboardMetricCalculator.IncludesRedemption(item.Status, includeReversed) ||
-                    !Contains(dayPeriod, item.CreatedAt) ||
-                    CairoPeriodResolver.CairoDate(item.CreatedAt) != day)
-                {
-                    continue;
-                }
-
-                var key = new RedemptionGroupKey(
-                    item.ProviderId,
-                    item.ProviderName,
-                    item.BranchId,
-                    item.BranchName,
-                    item.CategoryId,
-                    item.CategoryName,
-                    item.CashierUserId,
-                    item.Status);
-                (int count, decimal amount) = aggregates.GetValueOrDefault(key);
-                aggregates[key] = (count + 1, amount + item.TotalAmount);
-            }
-
-            foreach (KeyValuePair<RedemptionGroupKey, (int Count, decimal Value)> pair in aggregates
-                .OrderBy(item => item.Key.ProviderName, StringComparer.Ordinal)
-                .ThenBy(item => item.Key.BranchName, StringComparer.Ordinal)
-                .ThenBy(item => item.Key.CategoryName, StringComparer.Ordinal)
-                .ThenBy(item => item.Key.CashierUserId)
-                .ThenBy(item => item.Key.Status))
-            {
-                yield return new RedemptionReportRow(
-                    day,
-                    pair.Key.ProviderId,
-                    pair.Key.ProviderName,
-                    pair.Key.BranchId,
-                    pair.Key.BranchName,
-                    pair.Key.CategoryId,
-                    pair.Key.CategoryName,
-                    pair.Key.CashierUserId,
-                    pair.Key.Status,
-                    pair.Value.Count,
-                    SettlementMath.RoundMoney(pair.Value.Value));
-            }
-        }
+        string ordinal = db.OrdinalCollation;
+        return groups
+            .OrderBy(group => group.DayStart)
+            .ThenBy(group => EF.Functions.Collate(group.PlanGroupName, ordinal))
+            .ThenBy(group => EF.Functions.Collate(group.PlanName, ordinal))
+            .ThenBy(group => EF.Functions.Collate(group.CategoryName, ordinal))
+            .ThenBy(group => group.PlanGroupId)
+            .ThenBy(group => group.PlanId)
+            .ThenBy(group => group.CategoryId);
     }
 
-    private async IAsyncEnumerable<BalanceReportRow> EnumerateBalanceRowsAsync(
+    private static SalesReportRow ToSalesRow(SalesGroup group)
+        => new(
+            CairoPeriodResolver.CairoDate(group.DayStart),
+            group.PlanGroupId,
+            group.PlanGroupName,
+            group.PlanId,
+            group.PlanName,
+            group.CategoryId,
+            group.CategoryName,
+            group.Count,
+            SettlementMath.RoundMoney(group.Revenue));
+
+    /// <inheritdoc cref="SalesGroupsQuery"/>
+    private IQueryable<RedemptionGroup> RedemptionGroupsQuery(ReportDateRange range, AdminReportFilters filters)
+        => from row in db.CairoDays(range.From, range.To).JoinRows(
+               db,
+               day => RedemptionsQuery(filters).Where(redemption =>
+                   redemption.CreatedAt >= day.Start && redemption.CreatedAt < day.End))
+           let redemption = row.Row
+           group redemption by new
+           {
+               row.DayStart,
+               redemption.ProviderId,
+               ProviderName = redemption.Provider.Name,
+               redemption.BranchId,
+               BranchName = redemption.Branch.Name,
+               redemption.Provider.CategoryId,
+               CategoryName = redemption.Provider.Category.Name,
+               redemption.CashierUserId,
+               redemption.Status
+           }
+           into grouped
+           select new RedemptionGroup
+           {
+               DayStart = grouped.Key.DayStart,
+               ProviderId = grouped.Key.ProviderId,
+               ProviderName = grouped.Key.ProviderName,
+               BranchId = grouped.Key.BranchId,
+               BranchName = grouped.Key.BranchName,
+               CategoryId = grouped.Key.CategoryId,
+               CategoryName = grouped.Key.CategoryName,
+               CashierUserId = grouped.Key.CashierUserId,
+               Status = grouped.Key.Status,
+               Count = grouped.Count(),
+               Value = grouped.Sum(redemption => redemption.TotalAmount)
+           };
+
+    private IQueryable<RedemptionGroup> OrderRedemptionGroups(IQueryable<RedemptionGroup> groups)
+    {
+        string ordinal = db.OrdinalCollation;
+        return groups
+            .OrderBy(group => group.DayStart)
+            .ThenBy(group => EF.Functions.Collate(group.ProviderName, ordinal))
+            .ThenBy(group => EF.Functions.Collate(group.BranchName, ordinal))
+            .ThenBy(group => EF.Functions.Collate(group.CategoryName, ordinal))
+            // As text, because SQL Server does not sort uniqueidentifier values the way .NET sorts a Guid.
+            .ThenBy(group => group.CashierUserId.ToString())
+            .ThenBy(group => group.Status)
+            .ThenBy(group => group.BranchId);
+    }
+
+    private static RedemptionReportRow ToRedemptionRow(RedemptionGroup group)
+        => new(
+            CairoPeriodResolver.CairoDate(group.DayStart),
+            group.ProviderId,
+            group.ProviderName,
+            group.BranchId,
+            group.BranchName,
+            group.CategoryId,
+            group.CategoryName,
+            group.CashierUserId,
+            group.Status,
+            group.Count,
+            SettlementMath.RoundMoney(group.Value));
+
+    /// <summary>Must match <see cref="AdminDashboardMetricCalculator.IncludesLiability"/>.</summary>
+    private IQueryable<UserCardBalance> BalancesQuery(
         AdminReportFilters filters,
         ReportDateRange? range,
-        DateTimeOffset now,
-        [EnumeratorCancellation] CancellationToken ct)
+        DateTimeOffset now)
     {
-        IQueryable<UserCardBalance> balances = db.UserCardBalances.AsNoTracking();
-        IQueryable<UserCard> cards = db.UserCards.AsNoTracking();
+        IQueryable<UserCardBalance> balances = db.UserCardBalances.AsNoTracking()
+            .Where(balance => balance.RemainingAmount > 0m);
+        balances = filters.IncludeExpired
+            ? balances.Where(balance =>
+                balance.UserCard.Status == UserCardStatus.Active ||
+                balance.UserCard.Status == UserCardStatus.Expired)
+            : balances.Where(balance =>
+                balance.UserCard.Status == UserCardStatus.Active &&
+                (balance.UserCard.ExpiresAt == null || balance.UserCard.ExpiresAt > now));
         if (filters.Kind is { } kind)
         {
-            balances = balances.Where(item => item.Kind == kind);
+            balances = balances.Where(balance => balance.Kind == kind);
         }
 
         if (filters.CategoryId is { } categoryId)
         {
-            balances = balances.Where(item => item.CategoryId == categoryId);
+            balances = balances.Where(balance => balance.CategoryId == categoryId);
         }
 
         if (filters.MinAmount is { } minAmount)
         {
-            balances = balances.Where(item => item.RemainingAmount >= minAmount);
+            balances = balances.Where(balance => balance.RemainingAmount >= minAmount);
         }
 
-        if (range is { } queryRange && !IsSqlite)
+        if (range is { } activationRange)
         {
-            cards = cards.Where(item =>
-                item.ActivatedAt != null &&
-                item.ActivatedAt >= queryRange.UtcPeriod.Start &&
-                item.ActivatedAt < queryRange.UtcPeriod.End);
+            balances = balances.Where(balance =>
+                balance.UserCard.ActivatedAt >= activationRange.UtcPeriod.Start &&
+                balance.UserCard.ActivatedAt < activationRange.UtcPeriod.End);
         }
 
-        IQueryable<BalanceEvent> query =
-            from balance in balances
-            join card in cards on balance.UserCardId equals card.Id
-            join user in db.Users.AsNoTracking() on card.UserId equals user.Id
-            join category in db.Categories.AsNoTracking()
-                on balance.CategoryId equals (Guid?)category.Id into categories
-            from category in categories.DefaultIfEmpty()
-            where balance.RemainingAmount > 0m &&
-                (filters.IncludeExpired
-                    ? card.Status == UserCardStatus.Active || card.Status == UserCardStatus.Expired
-                    : card.Status == UserCardStatus.Active)
-            orderby user.Id, card.Id, balance.Id
-            select new BalanceEvent(
-                user.Id,
-                user.DisplayName ?? string.Empty,
-                user.Email ?? string.Empty,
-                card.Id,
-                card.PlanName,
-                balance.Id,
-                balance.Kind,
-                balance.CategoryId,
-                category == null ? "All categories" : category.Name,
-                balance.RemainingAmount,
-                card.ExpiresAt,
-                card.ActivatedAt,
-                card.Status);
-
-        await foreach (BalanceEvent item in query.AsAsyncEnumerable().WithCancellation(ct))
-        {
-            if (!AdminDashboardMetricCalculator.IncludesLiability(
-                item.CardStatus,
-                item.ExpiresAt,
-                now,
-                filters.IncludeExpired))
-            {
-                continue;
-            }
-
-            if (range is { } activeRange &&
-                (item.ActivatedAt is not { } activatedAt ||
-                 !Contains(activeRange.UtcPeriod, activatedAt)))
-            {
-                continue;
-            }
-
-            yield return new BalanceReportRow(
-                item.UserId,
-                item.UserDisplayName,
-                item.UserEmail,
-                item.CardId,
-                item.PlanName,
-                item.BalanceId,
-                item.Kind,
-                item.CategoryId,
-                item.CategoryName,
-                item.RemainingAmount,
-                item.ExpiresAt);
-        }
+        return balances;
     }
 
-    private async IAsyncEnumerable<ExpiringCardReportRow> EnumerateExpiringCardsAsync(
+    private IQueryable<BalanceReportRow> BalanceRowsQuery(IQueryable<UserCardBalance> balances)
+        => from balance in balances
+           join category in db.Categories.AsNoTracking()
+               on balance.CategoryId equals (Guid?)category.Id into categories
+           from category in categories.DefaultIfEmpty()
+           orderby balance.UserCard.UserId, balance.UserCardId, balance.Id
+           select new BalanceReportRow(
+               balance.UserCard.UserId,
+               balance.UserCard.User.DisplayName ?? string.Empty,
+               balance.UserCard.User.Email ?? string.Empty,
+               balance.UserCardId,
+               balance.UserCard.PlanName,
+               balance.Id,
+               balance.Kind,
+               balance.CategoryId,
+               category == null ? AllCategories : category.Name,
+               balance.RemainingAmount,
+               balance.UserCard.ExpiresAt);
+
+    private IQueryable<UserCard> ExpiringCardsQuery(
         DateTimeOffset now,
         UtcPeriod window,
-        bool includeEmpty,
-        [EnumeratorCancellation] CancellationToken ct)
+        bool includeEmpty)
     {
-        IQueryable<UserCard> query = db.UserCards.AsNoTracking()
-            .Include(card => card.User)
-            .Include(card => card.Balances)
+        IQueryable<UserCard> cards = db.UserCards.AsNoTracking()
             .Where(card =>
                 card.Status == UserCardStatus.Active &&
-                card.ExpiresAt != null);
-
-        bool sqlite = IsSqlite;
-        if (!sqlite)
-        {
-            query = query.Where(card =>
                 card.ExpiresAt > now &&
                 card.ExpiresAt >= window.Start &&
                 card.ExpiresAt < window.End);
-            if (!includeEmpty)
-            {
-                query = query.Where(card =>
-                    card.Balances.Any(balance => balance.RemainingAmount > 0m));
-            }
+        return includeEmpty
+            ? cards
+            : cards.Where(card => card.Balances.Any(balance => balance.RemainingAmount > 0m));
+    }
 
-            query = query.OrderBy(card => card.ExpiresAt).ThenBy(card => card.Id);
-        }
+    private IQueryable<UserCard> ExpiringCardDetailsQuery(
+        DateTimeOffset now,
+        UtcPeriod window,
+        bool includeEmpty)
+        => ExpiringCardsQuery(now, window, includeEmpty)
+            .Include(card => card.User)
+            .Include(card => card.Balances)
+            .OrderBy(card => card.ExpiresAt)
+            .ThenBy(card => card.Id);
 
-        Dictionary<Guid, string> categories = await db.Categories.AsNoTracking()
+    private Task<Dictionary<Guid, string>> GetCategoryNamesAsync(CancellationToken ct)
+        => db.Categories.AsNoTracking()
             .ToDictionaryAsync(category => category.Id, category => category.Name, ct);
 
-        List<ExpiringCardReportRow>? sqliteRows = sqlite ? [] : null;
-        await foreach (UserCard card in query.AsAsyncEnumerable().WithCancellation(ct))
-        {
-            if (card.ExpiresAt is not { } expiresAt ||
-                expiresAt <= now ||
-                !Contains(window, expiresAt))
-            {
-                continue;
-            }
+    private static string CategoryName(Guid? categoryId, Dictionary<Guid, string> categoryNames)
+        => categoryId is { } id
+            ? categoryNames.GetValueOrDefault(id, id.ToString("D"))
+            : AllCategories;
 
-            IGrouping<(CardPlanEntitlementKind Kind, Guid? CategoryId), UserCardBalance>[] groupedBalances =
-                card.Balances
-                    .Where(balance => balance.RemainingAmount > 0m)
-                    .GroupBy(balance => (balance.Kind, balance.CategoryId))
-                    .ToArray();
-            if (!includeEmpty && groupedBalances.Length == 0)
-            {
-                continue;
-            }
-
-            List<BalanceKindTotal> remaining = groupedBalances
+    private static ExpiringCardReportRow ToExpiringCardRow(
+        UserCard card,
+        DateTimeOffset now,
+        Dictionary<Guid, string> categoryNames)
+    {
+        DateTimeOffset expiresAt = card.ExpiresAt!.Value;
+        return new ExpiringCardReportRow(
+            card.Id,
+            card.UserId,
+            card.User.DisplayName ?? string.Empty,
+            card.User.Email ?? string.Empty,
+            card.PlanName,
+            expiresAt,
+            CairoPeriodResolver.CairoDate(expiresAt).DayNumber -
+                CairoPeriodResolver.CairoDate(now).DayNumber,
+            card.Balances
+                .Where(balance => balance.RemainingAmount > 0m)
+                .GroupBy(balance => (balance.Kind, balance.CategoryId))
                 .Select(group => new BalanceKindTotal(
                     group.Key.Kind,
                     group.Key.CategoryId,
-                    group.Key.CategoryId is { } categoryId
-                        ? categories.GetValueOrDefault(categoryId, categoryId.ToString("D"))
-                        : "All categories",
+                    CategoryName(group.Key.CategoryId, categoryNames),
                     UnitFor(group.Key.Kind),
                     group.Sum(balance => balance.RemainingAmount)))
                 .OrderBy(balance => balance.Kind)
                 .ThenBy(balance => balance.CategoryName, StringComparer.Ordinal)
-                .ToList();
-            var row = new ExpiringCardReportRow(
-                card.Id,
-                card.UserId,
-                card.User.DisplayName ?? string.Empty,
-                card.User.Email ?? string.Empty,
-                card.PlanName,
-                expiresAt,
-                CairoPeriodResolver.CairoDate(expiresAt).DayNumber -
-                    CairoPeriodResolver.CairoDate(now).DayNumber,
-                remaining);
-            if (sqliteRows is not null)
-            {
-                sqliteRows.Add(row);
-            }
-            else
-            {
-                yield return row;
-            }
-        }
-
-        foreach (ExpiringCardReportRow row in (sqliteRows ?? [])
-            .OrderBy(item => item.ExpiresAt)
-            .ThenBy(item => item.CardId))
-        {
-            yield return row;
-        }
+                .ToList());
     }
 
-    private IQueryable<SettlementSummaryReportRow> SettlementSummaryQuery(
+    private IQueryable<Settlement> SettlementsQuery(
         ReportDateRange range,
         Guid? providerId,
         SettlementStatus? status)
@@ -1264,27 +1094,34 @@ public sealed class AdminReportingService(
             settlements = settlements.Where(settlement => settlement.Status == selectedStatus);
         }
 
-        return from settlement in settlements
-               join provider in db.Providers.AsNoTracking()
-                   on settlement.ProviderId equals provider.Id
-               group settlement by new
-               {
-                   settlement.ProviderId,
-                   provider.Name,
-                   settlement.Status
-               }
-            into grouped
-               orderby grouped.Key.Name, grouped.Key.Status
-               select new SettlementSummaryReportRow(
-                   grouped.Key.ProviderId,
-                   grouped.Key.Name,
-                   grouped.Key.Status,
-                   grouped.Count(),
-                   grouped.Sum(item => item.TotalAmount),
-                   grouped.Key.Status != SettlementStatus.Paid
-                       ? grouped.Sum(item => item.TotalAmount)
-                       : 0m);
+        return settlements;
     }
+
+    private static IQueryable<SettlementSummaryGroup> SettlementGroupsQuery(IQueryable<Settlement> settlements)
+        => settlements
+            .GroupBy(settlement => new
+            {
+                settlement.ProviderId,
+                ProviderName = settlement.Provider.Name,
+                settlement.Status
+            })
+            .Select(group => new SettlementSummaryGroup
+            {
+                ProviderId = group.Key.ProviderId,
+                ProviderName = group.Key.ProviderName,
+                Status = group.Key.Status,
+                Count = group.Count(),
+                TotalAmount = group.Sum(settlement => settlement.TotalAmount)
+            });
+
+    private static SettlementSummaryReportRow ToSettlementSummaryRow(SettlementSummaryGroup group)
+        => new(
+            group.ProviderId,
+            group.ProviderName,
+            group.Status,
+            group.Count,
+            group.TotalAmount,
+            group.Status == SettlementStatus.Paid ? 0m : group.TotalAmount);
 
     private ReportExecution CreateExecution(string reportName, AdminReportFilters filters)
     {
@@ -1335,17 +1172,8 @@ public sealed class AdminReportingService(
     private static ReportMetadata Metadata(ReportExecution execution, string dateFilter)
         => new(execution.EffectiveFrom, execution.EffectiveTo, execution.AsOf, dateFilter);
 
-    private static bool Contains(UtcPeriod period, DateTimeOffset instant)
-        => instant >= period.Start && instant < period.End;
-
     private static string UnitFor(CardPlanEntitlementKind kind)
         => kind == CardPlanEntitlementKind.ServiceUnits ? "units" : "currency";
-
-    private bool IsSqlite
-        => string.Equals(
-            db.Database.ProviderName,
-            "Microsoft.EntityFrameworkCore.Sqlite",
-            StringComparison.Ordinal);
 
     private static string Money(decimal amount)
         => amount.ToString("0.00", CultureInfo.InvariantCulture);
@@ -1389,50 +1217,6 @@ public sealed class AdminReportingService(
             .Where(balance => balance.Kind == kind)
             .Sum(balance => balance.RemainingAmount);
 
-    private static void AddProviderAggregate(
-        IDictionary<Guid, ProviderAggregate> aggregates,
-        RedemptionReportRow row)
-    {
-        if (aggregates.TryGetValue(row.ProviderId, out ProviderAggregate? current))
-        {
-            aggregates[row.ProviderId] = current with
-            {
-                RedeemedValue = current.RedeemedValue + row.RedeemedValue,
-                RedemptionCount = current.RedemptionCount + row.RedemptionCount
-            };
-        }
-        else
-        {
-            aggregates.Add(row.ProviderId, new ProviderAggregate(
-                row.ProviderId,
-                row.ProviderName,
-                row.RedeemedValue,
-                row.RedemptionCount));
-        }
-    }
-
-    private static void AddCategoryAggregate(
-        IDictionary<Guid, CategoryAggregate> aggregates,
-        RedemptionReportRow row)
-    {
-        if (aggregates.TryGetValue(row.CategoryId, out CategoryAggregate? current))
-        {
-            aggregates[row.CategoryId] = current with
-            {
-                RedeemedValue = current.RedeemedValue + row.RedeemedValue,
-                RedemptionCount = current.RedemptionCount + row.RedemptionCount
-            };
-        }
-        else
-        {
-            aggregates.Add(row.CategoryId, new CategoryAggregate(
-                row.CategoryId,
-                row.CategoryName,
-                row.RedeemedValue,
-                row.RedemptionCount));
-        }
-    }
-
     private sealed record ReportExecution(
         ReportDateRange? Range,
         DateTimeOffset AsOf,
@@ -1445,85 +1229,47 @@ public sealed class AdminReportingService(
         int RowCount,
         Func<StreamWriter, CancellationToken, Task> WriteRowsAsync);
 
-    private sealed record PendingCardEvent(DateTimeOffset PurchasedAt, decimal PricePaid);
+    /// <summary>Totals over every matching row, not only the returned page.</summary>
+    private sealed record ReportTotals(int Count, decimal Amount)
+    {
+        public static readonly ReportTotals Empty = new(0, 0m);
+    }
 
-    private sealed record SaleEvent(
-        DateTimeOffset ActivatedAt,
-        UserCardStatus Status,
-        Guid PlanGroupId,
-        string PlanGroupName,
-        Guid PlanId,
-        string PlanName,
-        Guid? CategoryId,
-        string CategoryName,
-        decimal PricePaid);
+    // The group types use initializers, not constructors, so that EF can order by their properties.
+    private sealed class SalesGroup
+    {
+        public DateTimeOffset DayStart { get; init; }
+        public Guid PlanGroupId { get; init; }
+        public required string PlanGroupName { get; init; }
+        public Guid PlanId { get; init; }
+        public required string PlanName { get; init; }
+        public Guid? CategoryId { get; init; }
+        public required string CategoryName { get; init; }
+        public int Count { get; init; }
+        public decimal Revenue { get; init; }
+    }
 
-    private sealed record SalesGroupKey(
-        Guid PlanGroupId,
-        string PlanGroupName,
-        Guid PlanId,
-        string PlanName,
-        Guid? CategoryId,
-        string CategoryName);
+    private sealed class RedemptionGroup
+    {
+        public DateTimeOffset DayStart { get; init; }
+        public Guid ProviderId { get; init; }
+        public required string ProviderName { get; init; }
+        public Guid BranchId { get; init; }
+        public required string BranchName { get; init; }
+        public Guid CategoryId { get; init; }
+        public required string CategoryName { get; init; }
+        public Guid CashierUserId { get; init; }
+        public RedemptionStatus Status { get; init; }
+        public int Count { get; init; }
+        public decimal Value { get; init; }
+    }
 
-    private sealed record RedemptionEvent(
-        DateTimeOffset CreatedAt,
-        Guid ProviderId,
-        string ProviderName,
-        Guid BranchId,
-        string BranchName,
-        Guid CategoryId,
-        string CategoryName,
-        Guid CashierUserId,
-        RedemptionStatus Status,
-        decimal TotalAmount);
-
-    private sealed record RedemptionGroupKey(
-        Guid ProviderId,
-        string ProviderName,
-        Guid BranchId,
-        string BranchName,
-        Guid CategoryId,
-        string CategoryName,
-        Guid CashierUserId,
-        RedemptionStatus Status);
-
-    private sealed record BalanceEvent(
-        Guid UserId,
-        string UserDisplayName,
-        string UserEmail,
-        Guid CardId,
-        string PlanName,
-        Guid BalanceId,
-        CardPlanEntitlementKind Kind,
-        Guid? CategoryId,
-        string CategoryName,
-        decimal RemainingAmount,
-        DateTimeOffset? ExpiresAt,
-        DateTimeOffset? ActivatedAt,
-        UserCardStatus CardStatus);
-
-    private sealed record PlanAggregate(
-        Guid PlanId,
-        string PlanName,
-        int ActivatedCardCount,
-        decimal Revenue);
-
-    private sealed record ProviderAggregate(
-        Guid ProviderId,
-        string ProviderName,
-        decimal RedeemedValue,
-        int RedemptionCount);
-
-    private sealed record SettlementSummaryEvent(
-        Guid ProviderId,
-        string ProviderName,
-        SettlementStatus Status,
-        decimal TotalAmount);
-
-    private sealed record CategoryAggregate(
-        Guid CategoryId,
-        string CategoryName,
-        decimal RedeemedValue,
-        int RedemptionCount);
+    private sealed class SettlementSummaryGroup
+    {
+        public Guid ProviderId { get; init; }
+        public required string ProviderName { get; init; }
+        public SettlementStatus Status { get; init; }
+        public int Count { get; init; }
+        public decimal TotalAmount { get; init; }
+    }
 }

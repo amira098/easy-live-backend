@@ -96,6 +96,54 @@ See [Phase 8C](./PHASE8C_API.md) for staff accounts,
 [Phase 7 API details](./PHASE7_API.md) for dashboard/report query semantics and
 the [Phase 8B runbook](./PHASE8B.md) for notifications, operations, and health.
 
+## Pagination rules and indexes
+
+Paged endpoints take `page` (from 1, default 1) and `pageSize` (1 to 100, default
+20). Values outside these limits are clamped, not rejected. A page after the last
+one is an empty list with the real `totalCount`. The database does the filtering,
+sorting, counting, and totals; the API reads only the requested page.
+
+Every paged order ends with a unique value, so a row cannot move between pages:
+
+| List | Order | Tiebreaker |
+|---|---|---|
+| Wallet transactions, provider transactions, admin settlements, audit log, notifications | `CreatedAt`, newest first | `Id`, descending |
+| Admin cards, my cards | `PurchasedAt`, newest first | `Id`, descending |
+| Provider settlements | `PeriodStart`, newest first | `Id`, descending |
+| Admin user ledger | `Id`, descending | not needed |
+| Sales report | day, group name, plan name, category name | group, plan, and category ids |
+| Redemptions report | day, provider, branch, category, cashier, status | `BranchId`, because two branches can share a name |
+| Settlements summary | provider name, status | not needed, provider names are unique |
+| Balances report | user, card, balance ids | not needed |
+| Expiring-cards report | `ExpiresAt`, earliest first | card `Id` |
+| `balances` inside a card | `Id` | not needed |
+| Lines inside a transaction or settlement | `CreatedAt` | `Id` |
+
+Only the position of tied rows depends on the tiebreaker. SQL Server does not sort
+`uniqueidentifier` values the way .NET or a text sort does, so clients must not
+reproduce or rely on the order of tied rows.
+
+Migration `Phase8EQueryIndexes` adds these indexes:
+
+| Index | Serves |
+|---|---|
+| `LedgerEntries (UserCardBalanceId, CreatedAt)` | Wallet transactions, admin user ledger |
+| `UserCards (PurchasedAt)` | Admin cards |
+| `UserCards (Status, PurchasedAt)` | Admin cards by status, pending sales on the dashboard |
+| `UserCards (Status, ExpiresAt)` | Expiring-cards report, expiry and reminder jobs |
+| `UserCards (ActivatedAt)` | Sales report, revenue and top plans on the dashboard |
+| `Redemptions (ProviderId, CreatedAt)` | Provider transactions and dashboard, settlement generation |
+| `Redemptions (CreatedAt)` | Redemptions report, admin dashboard |
+| `Redemptions (ProviderId, ReversedAt)`, reversed only | Reversal adjustments in settlement generation |
+| `RedemptionLines (RedemptionId)` | Line totals, top items on the provider dashboard |
+| `Settlements (IsDeleted, CreatedAt)` | Admin settlements |
+| `AdminAuditLogs (CreatedAt)` | Audit log |
+
+Several of them also include the columns that their query sums or returns, so SQL
+Server does not have to read the table. The balances report has no index of its
+own: it reads every open balance, and an index on `RemainingAmount` would slow
+down each redemption.
+
 ## Operational endpoints
 
 - `GET /health/live`: anonymous liveness probe, no dependency checks.

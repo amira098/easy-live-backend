@@ -33,40 +33,30 @@ public sealed class AdminCardEndpoints : IEndpoint
             AppDbContext db,
             CancellationToken ct) =>
         {
-            List<UserCard> cards = await db.UserCards
+            IQueryable<UserCard> query = db.UserCards
                 .AsNoTracking()
-                .Include(card => card.Balances)
-                .Include(card => card.User)
-                .ToListAsync(ct);
+                .Include(card => card.Balances);
+            if (userId is { } selectedUser)
+            {
+                query = query.Where(card => card.UserId == selectedUser);
+            }
 
-            IEnumerable<UserCard> filtered = cards
-                .Where(card => userId is null || card.UserId == userId.Value)
-                .Where(card => status is null || card.Status == status.Value);
+            if (status is { } selectedStatus)
+            {
+                query = query.Where(card => card.Status == selectedStatus);
+            }
 
             if (!string.IsNullOrWhiteSpace(plan))
             {
-                string term = plan.Trim();
-                filtered = filtered.Where(card =>
-                    card.PlanName.Contains(term, StringComparison.OrdinalIgnoreCase));
+                string term = plan.Trim().ToLowerInvariant();
+                query = query.Where(card => card.PlanName.ToLower().Contains(term));
             }
 
-            List<UserCard> sorted = filtered
+            PagedResult<UserCard> cards = await query
                 .OrderByDescending(card => card.PurchasedAt)
-                .ToList();
-            (int normalizedPage, int normalizedSize) =
-                Paging.Normalize(page, pageSize);
-            int totalCount = sorted.Count;
-            List<UserCardResponse> items = sorted
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .Select(ToCard)
-                .ToList();
-
-            return Results.Ok(new PagedResult<UserCardResponse>(
-                items,
-                normalizedPage,
-                normalizedSize,
-                totalCount));
+                .ThenByDescending(card => card.Id)
+                .ToPagedResultAsync(page, pageSize, ct);
+            return Results.Ok(cards.Map(ToCard));
         })
             .WithName("SearchAdminCards")
             .WithSummary("Search cards")
@@ -426,6 +416,7 @@ public sealed class AdminCardEndpoints : IEndpoint
             card.GroupType,
             card.CategoryId,
             card.Balances
+                .OrderBy(balance => balance.Id)
                 .Select(balance => new UserCardBalanceResponse(
                     balance.Id,
                     balance.Kind,

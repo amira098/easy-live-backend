@@ -186,6 +186,10 @@ namespace MoneyGrowth.Api.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("CreatedAt"), new[] { "Action" });
+
                     b.HasIndex("AdminUserId", "CreatedAt");
 
                     b.HasIndex("EntityType", "EntityId", "CreatedAt");
@@ -735,7 +739,7 @@ namespace MoneyGrowth.Api.Persistence.Migrations
 
                     b.HasIndex("ReferenceType");
 
-                    b.HasIndex("UserCardBalanceId");
+                    b.HasIndex("UserCardBalanceId", "CreatedAt");
 
                     b.ToTable("LedgerEntries", (string)null);
                 });
@@ -893,6 +897,10 @@ namespace MoneyGrowth.Api.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("CreatedAt"), new[] { "Status", "ProviderId", "BranchId", "CashierUserId", "TotalAmount" });
+
                     b.HasIndex("RedemptionTokenId")
                         .IsUnique()
                         .HasFilter("[RedemptionTokenId] IS NOT NULL");
@@ -901,6 +909,11 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("ProviderId", "CreatedAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("ProviderId", "CreatedAt"), new[] { "Status", "BranchId", "CashierUserId", "TotalAmount" });
+
+                    b.HasIndex("ProviderId", "ReversedAt")
+                        .HasFilter("[Status] = 'Reversed'");
 
                     b.HasIndex("UserId", "CreatedAt");
 
@@ -950,6 +963,8 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                     b.HasIndex("CatalogItemId");
 
                     b.HasIndex("RedemptionId");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("RedemptionId"), new[] { "CatalogItemId", "Quantity", "UnitPriceSnapshot", "LineTotal" });
 
                     b.ToTable("RedemptionLines", (string)null);
                 });
@@ -1145,6 +1160,8 @@ namespace MoneyGrowth.Api.Persistence.Migrations
 
                     b.HasIndex("PaidBy");
 
+                    b.HasIndex("IsDeleted", "CreatedAt");
+
                     b.HasIndex("ProviderId", "PeriodStartUtc");
 
                     b.HasIndex("ProviderId", "Status", "IsDeleted");
@@ -1297,11 +1314,21 @@ namespace MoneyGrowth.Api.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ActivatedAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("ActivatedAt"), new[] { "Status", "CardPlanGroupId", "GroupName", "CardPlanId", "PlanName", "CategoryId", "PricePaid" });
+
                     b.HasIndex("CardPlanId");
 
-                    b.HasIndex("Status");
+                    b.HasIndex("PurchasedAt");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("Status", "ExpiresAt");
+
+                    b.HasIndex("Status", "PurchasedAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status", "PurchasedAt"), new[] { "PricePaid" });
 
                     b.HasIndex("UserId", "Status");
 
@@ -1354,6 +1381,19 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                     b.HasIndex("UserCardId", "Kind", "CategoryId", "ServiceCode");
 
                     b.ToTable("UserCardBalances", (string)null);
+                });
+
+            modelBuilder.Entity("MoneyGrowth.Api.Persistence.CairoDay", b =>
+                {
+                    b.Property<DateTimeOffset>("End")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("Start")
+                        .HasColumnType("datetimeoffset");
+
+                    b.ToTable((string)null);
+
+                    b.ToView(null, (string)null);
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>

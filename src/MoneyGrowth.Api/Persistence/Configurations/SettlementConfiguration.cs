@@ -24,6 +24,7 @@ public sealed class SettlementConfiguration : BaseEntityConfiguration<Settlement
         builder.Property(settlement => settlement.IsDeleted).IsRequired();
         builder.Property(settlement => settlement.RowVersion).IsConcurrencyToken();
         builder.HasIndex(settlement => new { settlement.ProviderId, settlement.PeriodStartUtc });
+        builder.HasIndex(settlement => new { settlement.IsDeleted, settlement.CreatedAt });
         builder.HasIndex(settlement => new { settlement.ProviderId, settlement.Status, settlement.IsDeleted });
         builder.HasOne(settlement => settlement.Provider)
             .WithMany()

@@ -48,7 +48,7 @@ public sealed class ProductionAuthConfigurationTests
 
     private sealed class ProductionAuthApiFactory : WebApplicationFactory<Program>
     {
-        private readonly SqliteConnection _connection = new("DataSource=:memory:");
+        private readonly SqliteConnection _connection = new($"DataSource=production-auth-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
 
         public ProductionAuthApiFactory(bool requireConfirmedEmail)
         {
@@ -71,7 +71,7 @@ public sealed class ProductionAuthConfigurationTests
                 services.RemoveAll<AppDbContext>();
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
                 services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
-                services.AddAppDbContext(options => options.UseSqlite(_connection));
+                services.AddAppDbContext(options => options.UseSqlite(_connection.ConnectionString));
             });
         }
 

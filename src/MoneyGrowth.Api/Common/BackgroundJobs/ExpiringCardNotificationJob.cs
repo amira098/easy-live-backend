@@ -66,52 +66,21 @@ public sealed class ExpiringCardNotificationJob(
                     card.Status == UserCardStatus.Active &&
                     card.ExpiresAt != null &&
                     card.Balances.Any(balance => balance.RemainingAmount > 0));
-            List<Guid> candidateIds;
-            if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
-            {
-                List<UserCard> possibleCards = await activeCards.ToListAsync(ct);
-                List<CardExpiryNotification> records = await db.CardExpiryNotifications
-                    .AsNoTracking()
-                    .ToListAsync(ct);
-                HashSet<Guid> recordedSevenDayCards = records
-                    .Where(record => record.ThresholdDays == 7)
-                    .Select(record => record.CardId)
-                    .ToHashSet();
-                HashSet<Guid> recordedOneDayCards = records
-                    .Where(record => record.ThresholdDays == 1)
-                    .Select(record => record.CardId)
-                    .ToHashSet();
-
-                candidateIds = possibleCards
-                    .Where(card => card.ExpiresAt is { } expiresAt &&
-                        expiresAt > now &&
-                        expiresAt <= latestExpiry &&
-                        (!recordedSevenDayCards.Contains(card.Id) ||
-                         (expiresAt <= now.AddDays(1) &&
-                          !recordedOneDayCards.Contains(card.Id))))
-                    .OrderBy(card => card.ExpiresAt)
-                    .ThenBy(card => card.Id)
-                    .Take(settings.Value.ExpiryBatchSize)
-                    .Select(card => card.Id)
-                    .ToList();
-            }
-            else
-            {
-                candidateIds = await activeCards
-                    .Where(card =>
-                        card.ExpiresAt > now &&
-                        card.ExpiresAt <= latestExpiry &&
-                        (!db.CardExpiryNotifications.Any(record =>
-                            record.CardId == card.Id && record.ThresholdDays == 7) ||
-                         (card.ExpiresAt <= now.AddDays(1) &&
-                          !db.CardExpiryNotifications.Any(record =>
-                              record.CardId == card.Id && record.ThresholdDays == 1))))
-                    .OrderBy(card => card.ExpiresAt)
-                    .ThenBy(card => card.Id)
-                    .Take(settings.Value.ExpiryBatchSize)
-                    .Select(card => card.Id)
-                    .ToListAsync(ct);
-            }
+            DateTimeOffset oneDayAhead = now.AddDays(1);
+            List<Guid> candidateIds = await activeCards
+                .Where(card =>
+                    card.ExpiresAt > now &&
+                    card.ExpiresAt <= latestExpiry &&
+                    (!db.CardExpiryNotifications.Any(record =>
+                        record.CardId == card.Id && record.ThresholdDays == 7) ||
+                     (card.ExpiresAt <= oneDayAhead &&
+                      !db.CardExpiryNotifications.Any(record =>
+                          record.CardId == card.Id && record.ThresholdDays == 1))))
+                .OrderBy(card => card.ExpiresAt)
+                .ThenBy(card => card.Id)
+                .Take(settings.Value.ExpiryBatchSize)
+                .Select(card => card.Id)
+                .ToListAsync(ct);
 
             foreach (Guid cardId in candidateIds)
             {

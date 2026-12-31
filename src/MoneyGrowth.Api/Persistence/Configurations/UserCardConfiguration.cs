@@ -25,7 +25,21 @@ public sealed class UserCardConfiguration : BaseEntityConfiguration<UserCard>
         builder.Property(card => card.EntitlementsSnapshot).IsRequired();
         builder.HasIndex(card => card.UserId);
         builder.HasIndex(card => card.CardPlanId);
-        builder.HasIndex(card => card.Status);
+        builder.HasIndex(card => card.PurchasedAt);
+        builder.HasIndex(card => new { card.Status, card.PurchasedAt })
+            .IncludeProperties(card => card.PricePaid);
+        builder.HasIndex(card => new { card.Status, card.ExpiresAt });
+        builder.HasIndex(card => card.ActivatedAt)
+            .IncludeProperties(card => new
+            {
+                card.Status,
+                card.CardPlanGroupId,
+                card.GroupName,
+                card.CardPlanId,
+                card.PlanName,
+                card.CategoryId,
+                card.PricePaid
+            });
         builder.HasIndex(card => new { card.UserId, card.Status });
         builder.HasOne(card => card.User)
             .WithMany()

@@ -2,7 +2,6 @@ using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MoneyGrowth.Api.Common.Observability;
-using MoneyGrowth.Api.Domain;
 using MoneyGrowth.Api.Features.Notifications;
 using MoneyGrowth.Api.Persistence;
 
@@ -60,26 +59,9 @@ public sealed class ReadNotificationCleanupService(
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             DateTimeOffset cutoff = timeProvider.GetUtcNow().AddDays(-settings.Value.ReadRetentionDays);
-            int deleted = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
-            {
-                db.ChangeTracker.Clear();
-                if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
-                {
-                    List<Notification> expired = (await db.Notifications
-                        .AsNoTracking()
-                        .Where(notification => notification.IsRead)
-                        .ToListAsync(ct))
-                        .Where(notification => notification.CreatedAt < cutoff)
-                        .Take(1000)
-                        .ToList();
-                    db.Notifications.RemoveRange(expired);
-                    return await db.SaveChangesAsync(ct);
-                }
-
-                return await db.Notifications
-                    .Where(notification => notification.IsRead && notification.CreatedAt < cutoff)
-                    .ExecuteDeleteAsync(ct);
-            });
+            int deleted = await db.Notifications
+                .Where(notification => notification.IsRead && notification.CreatedAt < cutoff)
+                .ExecuteDeleteAsync(ct);
 
             if (deleted > 0)
             {

@@ -17,6 +17,5 @@ public class RefreshToken : BaseEntity
     /// <summary>Hash of the token that replaced this one when it was rotated.</summary>
     public string? ReplacedByTokenHash { get; set; }
 
-    /// <summary>Evaluated in memory on purpose: SQLite cannot translate DateTimeOffset comparisons.</summary>
     public bool IsActive(DateTimeOffset now) => RevokedAt is null && ExpiresAt > now;
 }

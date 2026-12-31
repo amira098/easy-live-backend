@@ -142,12 +142,11 @@ public sealed class UserCardEndpoints : IEndpoint
                 .AsNoTracking()
                 .Include(card => card.Balances)
                 .Where(card => card.UserId == userId)
+                .OrderByDescending(card => card.PurchasedAt)
+                .ThenByDescending(card => card.Id)
                 .ToListAsync(ct);
 
-            return Results.Ok(ownedCards
-                .OrderByDescending(card => card.PurchasedAt)
-                .Select(ToCard)
-                .ToList());
+            return Results.Ok(ownedCards.Select(ToCard).ToList());
         })
             .WithName("GetMyCards")
             .WithSummary("List the authenticated user's cards")
@@ -175,11 +174,9 @@ public sealed class UserCardEndpoints : IEndpoint
                 .Include(card => card.Balances)
                 .Where(card =>
                     card.UserId == userId &&
-                    card.Status == UserCardStatus.Active)
+                    card.Status == UserCardStatus.Active &&
+                    (card.ExpiresAt == null || card.ExpiresAt > now))
                 .ToListAsync(ct);
-            cards = cards
-                .Where(card => card.ExpiresAt == null || card.ExpiresAt > now)
-                .ToList();
 
             List<WalletCardBalanceBreakdown> goodsCards = GetCardBreakdown(
                 cards,
@@ -264,44 +261,41 @@ public sealed class UserCardEndpoints : IEndpoint
                     "Not authenticated.");
             }
 
-            IQueryable<Guid> balanceIds = db.UserCardBalances
+            IQueryable<LedgerEntry> query = db.LedgerEntries
                 .AsNoTracking()
-                .Where(balance => balance.UserCard.UserId == userId)
-                .Select(balance => balance.Id);
-
+                .Where(entry => entry.UserCardBalance.UserCard.UserId == userId);
             if (cardId is { } id)
             {
-                balanceIds = db.UserCardBalances
-                    .AsNoTracking()
-                    .Where(balance =>
-                        balance.UserCard.UserId == userId &&
-                        balance.UserCardId == id)
-                    .Select(balance => balance.Id);
+                query = query.Where(entry => entry.UserCardBalance.UserCardId == id);
             }
 
-            Guid[] ids = await balanceIds.ToArrayAsync(ct);
+            if (from is { } earliest)
+            {
+                query = query.Where(entry => entry.CreatedAt >= earliest);
+            }
+
+            if (to is { } latest)
+            {
+                query = query.Where(entry => entry.CreatedAt <= latest);
+            }
+
+            (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
+            int totalCount = await query.CountAsync(ct);
+            // Sorts only the indexed columns, and then reads the full rows of this page alone.
+            IQueryable<Guid> pageIds = query
+                .OrderByDescending(entry => entry.CreatedAt)
+                .ThenByDescending(entry => entry.Id)
+                .Select(entry => entry.Id)
+                .Skip(Paging.Offset(normalizedPage, normalizedSize))
+                .Take(normalizedSize);
             List<LedgerEntry> entries = await db.LedgerEntries
                 .AsNoTracking()
-                .Where(entry => ids.Contains(entry.UserCardBalanceId))
+                .Where(entry => pageIds.Contains(entry.Id))
+                .OrderByDescending(entry => entry.CreatedAt)
+                .ThenByDescending(entry => entry.Id)
                 .ToListAsync(ct);
-
-            IEnumerable<LedgerEntry> filtered = entries
-                .Where(entry => from is null || entry.CreatedAt >= from.Value)
-                .Where(entry => to is null || entry.CreatedAt <= to.Value)
-                .OrderByDescending(entry => entry.CreatedAt);
-
-            List<LedgerEntry> sorted = filtered.ToList();
-            (int normalizedPage, int normalizedSize) =
-                Paging.Normalize(page, pageSize);
-            int totalCount = sorted.Count;
-            List<LedgerEntryResponse> items = sorted
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .Select(ToLedger)
-                .ToList();
-
             return Results.Ok(new PagedResult<LedgerEntryResponse>(
-                items,
+                entries.Select(ToLedger).ToList(),
                 normalizedPage,
                 normalizedSize,
                 totalCount));
@@ -329,6 +323,7 @@ public sealed class UserCardEndpoints : IEndpoint
             card.GroupType,
             card.CategoryId,
             card.Balances
+                .OrderBy(balance => balance.Id)
                 .Select(balance => new UserCardBalanceResponse(
                     balance.Id,
                     balance.Kind,

@@ -42,12 +42,12 @@ public sealed class RedemptionService(
                 return;
             }
 
-            bool hasActiveCard = (await db.UserCards
-                    .AsNoTracking()
-                    .Where(card => card.UserId == userId && card.Status == UserCardStatus.Active)
-                    .Select(card => new { card.ExpiresAt })
-                    .ToListAsync(ct))
-                .Any(card => card.ExpiresAt is null || card.ExpiresAt > now);
+            bool hasActiveCard = await db.UserCards.AnyAsync(
+                card =>
+                    card.UserId == userId &&
+                    card.Status == UserCardStatus.Active &&
+                    (card.ExpiresAt == null || card.ExpiresAt > now),
+                ct);
             if (!hasActiveCard)
             {
                 throw new AppException(
@@ -113,13 +113,20 @@ public sealed class RedemptionService(
     {
         CashierContext cashier = await GetCashierContextAsync(cashierUserId, ct);
         RedemptionToken token = await GetUsableTokenAsync(request.Token, ct);
-        List<UserCardBalance> balances = await LoadBalancesAsync(token.UserId, tracking: false, ct);
+        Guid providerCategoryId = cashier.Provider.CategoryId;
         DateTimeOffset now = timeProvider.GetUtcNow();
-        IReadOnlyList<ScannableBalanceResponse> usableBalances = balances
-            .Where(balance => IsUsableAtProvider(balance, cashier.Provider.CategoryId, now))
-            .OrderBy(balance => balance.UserCard.ExpiresAt is null)
+        List<ScannableBalanceResponse> usableBalances = await db.UserCardBalances
+            .AsNoTracking()
+            .Where(balance =>
+                balance.UserCard.UserId == token.UserId &&
+                balance.RemainingAmount > 0m &&
+                balance.UserCard.Status == UserCardStatus.Active &&
+                (balance.UserCard.ExpiresAt == null || balance.UserCard.ExpiresAt > now) &&
+                (balance.CategoryId == null || balance.CategoryId == providerCategoryId))
+            .OrderBy(balance => balance.UserCard.ExpiresAt == null)
             .ThenBy(balance => balance.UserCard.ExpiresAt)
             .ThenBy(balance => balance.CreatedAt)
+            .ThenBy(balance => balance.Id)
             .Select(balance => new ScannableBalanceResponse(
                 balance.Id,
                 balance.UserCardId,
@@ -128,7 +135,7 @@ public sealed class RedemptionService(
                 balance.ServiceCode,
                 balance.RemainingAmount,
                 balance.UserCard.ExpiresAt))
-            .ToList();
+            .ToListAsync(ct);
 
         AppUser? user = await db.Users.AsNoTracking()
             .FirstOrDefaultAsync(item => item.Id == token.UserId, ct);
@@ -755,15 +762,6 @@ public sealed class RedemptionService(
             .FirstOrDefaultAsync(item => item.TokenHash == tokenHash, ct);
         return updated?.FailedAttempts >= MaximumFailedAttempts;
     }
-
-    private static bool IsUsableAtProvider(
-        UserCardBalance balance,
-        Guid providerCategoryId,
-        DateTimeOffset now)
-        => balance.RemainingAmount > 0m &&
-            balance.UserCard.Status == UserCardStatus.Active &&
-            (balance.UserCard.ExpiresAt is null || balance.UserCard.ExpiresAt > now) &&
-            (balance.CategoryId is null || balance.CategoryId == providerCategoryId);
 
     private static RedemptionQuoteResponse ToQuoteResponse(RedemptionAllocationPlan plan)
         => new(

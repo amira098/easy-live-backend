@@ -43,55 +43,18 @@ public sealed class AdminAuditLogService(
             query = query.Where(log => log.EntityId == selectedEntity);
         }
 
-        (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
-        bool sqlite = string.Equals(
-            db.Database.ProviderName,
-            "Microsoft.EntityFrameworkCore.Sqlite",
-            StringComparison.Ordinal);
-        if (!sqlite)
+        if (range is { } selectedRange)
         {
-            if (range is { } selectedRange)
-            {
-                query = query.Where(log =>
-                    log.CreatedAt >= selectedRange.UtcPeriod.Start &&
-                    log.CreatedAt < selectedRange.UtcPeriod.End);
-            }
-
-            int totalCount = await query.CountAsync(ct);
-            List<AdminAuditLog> pageLogs = await query
-                .OrderByDescending(log => log.CreatedAt)
-                .Skip((int)Math.Min((long)(normalizedPage - 1) * normalizedSize, int.MaxValue))
-                .Take(normalizedSize)
-                .ToListAsync(ct);
-            List<AdminAuditLogResponse> pageItems = pageLogs.Select(ToResponse).ToList();
-            return new PagedResult<AdminAuditLogResponse>(
-                pageItems,
-                normalizedPage,
-                normalizedSize,
-                totalCount);
+            query = query.Where(log =>
+                log.CreatedAt >= selectedRange.UtcPeriod.Start &&
+                log.CreatedAt < selectedRange.UtcPeriod.End);
         }
 
-        List<AdminAuditLog> allMatching = await query.ToListAsync(ct);
-        if (range is { } sqliteRange)
-        {
-            allMatching = allMatching
-                .Where(log => log.CreatedAt >= sqliteRange.UtcPeriod.Start &&
-                    log.CreatedAt < sqliteRange.UtcPeriod.End)
-                .ToList();
-        }
-
-        List<AdminAuditLogResponse> sorted = allMatching
+        PagedResult<AdminAuditLog> logs = await query
             .OrderByDescending(log => log.CreatedAt)
-            .Select(ToResponse)
-            .ToList();
-        return new PagedResult<AdminAuditLogResponse>(
-            sorted
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .ToList(),
-            normalizedPage,
-            normalizedSize,
-            sorted.Count);
+            .ThenByDescending(log => log.Id)
+            .ToPagedResultAsync(page, pageSize, ct);
+        return logs.Map(ToResponse);
     }
 
     private static AdminAuditLogResponse ToResponse(AdminAuditLog log)

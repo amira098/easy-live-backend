@@ -30,6 +30,12 @@ creates a database named `MoneyGrowth_Test_<id>`, applies the real migrations, a
 drops it afterwards. If a run is killed, its databases can remain and are safe to
 drop. MARS is always disabled on the test connection, whatever the variable says.
 
+`LargeDataSet_ReturnsTheRightPageAndTotalsWithinTheTimeBudget` seeds 50,000
+ledger entries and 20,000 redemptions. On a machine with little free memory, set
+`LARGE_DATA_TEST_SCALE` to a number from 0.1 to 1, to shrink the data set. CI
+leaves it unset, so it always runs the full size. The test prints the time of
+every call.
+
 ### SQL Server concurrency tests
 
 The test project uses a SQL Server 2022 Testcontainers instance (or the existing

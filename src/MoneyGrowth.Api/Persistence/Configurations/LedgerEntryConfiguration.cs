@@ -22,7 +22,7 @@ public sealed class LedgerEntryConfiguration : IEntityTypeConfiguration<LedgerEn
         builder.Property(entry => entry.IdempotencyKey).HasMaxLength(200);
         builder.Property(entry => entry.Note).HasMaxLength(2000);
         builder.Property(entry => entry.CreatedAt).IsRequired();
-        builder.HasIndex(entry => entry.UserCardBalanceId);
+        builder.HasIndex(entry => new { entry.UserCardBalanceId, entry.CreatedAt });
         builder.HasIndex(entry => entry.ReferenceType);
         builder.HasIndex(entry => entry.ReferenceId);
         builder.HasIndex(entry => entry.CreatedAt);

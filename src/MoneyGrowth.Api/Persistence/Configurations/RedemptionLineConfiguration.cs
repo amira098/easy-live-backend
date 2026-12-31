@@ -18,7 +18,14 @@ public sealed class RedemptionLineConfiguration : BaseEntityConfiguration<Redemp
         builder.Property(line => line.Quantity).IsRequired();
         builder.Property(line => line.UnitPriceSnapshot).HasPrecision(18, 2);
         builder.Property(line => line.LineTotal).HasPrecision(18, 2);
-        builder.HasIndex(line => line.RedemptionId);
+        builder.HasIndex(line => line.RedemptionId)
+            .IncludeProperties(line => new
+            {
+                line.CatalogItemId,
+                line.Quantity,
+                line.UnitPriceSnapshot,
+                line.LineTotal
+            });
         builder.HasIndex(line => line.CatalogItemId);
         builder.HasOne(line => line.Redemption)
             .WithMany(redemption => redemption.Lines)

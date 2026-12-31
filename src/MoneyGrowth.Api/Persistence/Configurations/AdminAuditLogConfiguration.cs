@@ -12,6 +12,8 @@ public sealed class AdminAuditLogConfiguration : BaseEntityConfiguration<AdminAu
         builder.Property(log => log.Action).IsRequired().HasMaxLength(100);
         builder.Property(log => log.EntityType).IsRequired().HasMaxLength(100);
         builder.Property(log => log.DetailsJson).IsRequired();
+        builder.HasIndex(log => log.CreatedAt)
+            .IncludeProperties(log => log.Action);
         builder.HasIndex(log => new { log.EntityType, log.EntityId, log.CreatedAt });
         builder.HasIndex(log => new { log.AdminUserId, log.CreatedAt });
         builder.HasOne(log => log.AdminUser)

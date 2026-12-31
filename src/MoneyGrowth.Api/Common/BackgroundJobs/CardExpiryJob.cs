@@ -122,16 +122,11 @@ public sealed class CardExpiryJob(
         DateTimeOffset now,
         CancellationToken ct)
     {
-        List<UserCard> possibleCards = await db.UserCards
-            .Where(card =>
-                card.Status == UserCardStatus.Active &&
-                card.ExpiresAt != null)
-            .ToListAsync(ct);
-        List<UserCard> candidates = possibleCards
-            .Where(card => card.ExpiresAt <= now)
+        List<UserCard> candidates = await db.UserCards
+            .Where(card => card.Status == UserCardStatus.Active && card.ExpiresAt <= now)
             .OrderBy(card => card.Id)
             .Take(settings.Value.CardExpiryBatchSize)
-            .ToList();
+            .ToListAsync(ct);
         if (candidates.Count == 0)
         {
             return (0, 0);

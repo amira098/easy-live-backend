@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using MoneyGrowth.Api.Domain;
 using MoneyGrowth.Api.Persistence;
 
 namespace MoneyGrowth.Api.Common.BackgroundJobs;
@@ -55,14 +54,9 @@ public sealed class ExpiredRefreshTokenCleanupService(
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        List<RefreshToken> tokens = await db.RefreshTokens.ToListAsync(cancellationToken);
-        List<RefreshToken> expiredOrRevoked = tokens
-            .Where(token => token.ExpiresAt < cutoff ||
-                (token.RevokedAt is not null && token.RevokedAt < cutoff))
-            .ToList();
-
-        db.RefreshTokens.RemoveRange(expiredOrRevoked);
-        int deleted = await db.SaveChangesAsync(cancellationToken);
+        int deleted = await db.RefreshTokens
+            .Where(token => token.ExpiresAt < cutoff || token.RevokedAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
 
         if (deleted > 0)
         {

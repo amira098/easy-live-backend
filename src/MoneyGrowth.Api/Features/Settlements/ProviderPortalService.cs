@@ -38,22 +38,21 @@ public sealed class ProviderPortalService(
             query = query.Where(redemption => redemption.Status == selectedStatus);
         }
 
-        List<Redemption> transactions = await query.ToListAsync(ct);
-        IEnumerable<Redemption> filtered = transactions
-            .Where(redemption => from is null || redemption.CreatedAt >= from.Value)
-            .Where(redemption => to is null || redemption.CreatedAt <= to.Value)
-            .OrderByDescending(redemption => redemption.CreatedAt);
-        (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
-        List<Redemption> sorted = filtered.ToList();
-        return new PagedResult<ProviderTransactionResponse>(
-            sorted
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .Select(ToTransactionResponse)
-                .ToList(),
-            normalizedPage,
-            normalizedSize,
-            sorted.Count);
+        if (from is { } earliest)
+        {
+            query = query.Where(redemption => redemption.CreatedAt >= earliest);
+        }
+
+        if (to is { } latest)
+        {
+            query = query.Where(redemption => redemption.CreatedAt <= latest);
+        }
+
+        PagedResult<Redemption> transactions = await query
+            .OrderByDescending(redemption => redemption.CreatedAt)
+            .ThenByDescending(redemption => redemption.Id)
+            .ToPagedResultAsync(page, pageSize, ct);
+        return transactions.Map(ToTransactionResponse);
     }
 
     public async Task<ProviderTransactionResponse> GetTransactionAsync(
@@ -77,36 +76,51 @@ public sealed class ProviderPortalService(
         UtcPeriod last7DaysPeriod = CairoPeriodResolver.GetCalendarDays(today.AddDays(-6), 7);
         UtcPeriod last30DaysPeriod = CairoPeriodResolver.GetCalendarDays(today.AddDays(-29), 30);
 
-        List<Redemption> completed = await db.Redemptions
+        // The three windows end at the same instant, so the 30-day one contains the others.
+        IQueryable<Redemption> last30Days = db.Redemptions
             .AsNoTracking()
-            .Include(redemption => redemption.Branch)
-            .Include(redemption => redemption.Lines)
-            .Where(redemption =>
-                redemption.ProviderId == provider.Id &&
-                redemption.Status == RedemptionStatus.Completed)
+            .Where(redemption => redemption.ProviderId == provider.Id)
+            .CompletedWithin(last30DaysPeriod);
+        var windows = await last30Days
+            .GroupBy(_ => 1)
+            .Select(group => new
+            {
+                TodayCount = group.Count(item => item.CreatedAt >= todayPeriod.Start),
+                TodayAmount = group.Sum(item =>
+                    item.CreatedAt >= todayPeriod.Start ? item.TotalAmount : 0m),
+                Last7DaysCount = group.Count(item => item.CreatedAt >= last7DaysPeriod.Start),
+                Last7DaysAmount = group.Sum(item =>
+                    item.CreatedAt >= last7DaysPeriod.Start ? item.TotalAmount : 0m),
+                Last30DaysCount = group.Count(),
+                Last30DaysAmount = group.Sum(item => item.TotalAmount)
+            })
+            .FirstOrDefaultAsync(ct);
+        var branches = await last30Days
+            .GroupBy(redemption => new { redemption.BranchId, redemption.Branch.Name })
+            .Select(group => new
+            {
+                group.Key.BranchId,
+                group.Key.Name,
+                Count = group.Count(),
+                Amount = group.Sum(redemption => redemption.TotalAmount)
+            })
+            .OrderByDescending(branch => branch.Amount)
+            .ThenBy(branch => branch.BranchId)
             .ToListAsync(ct);
 
-        Redemption[] last30Days = completed
-            .Where(redemption => SettlementPeriodPolicy.IncludesRedemption(
-                redemption.Status,
-                redemption.CreatedAt,
-                last30DaysPeriod))
-            .ToArray();
         return new ProviderDashboardResponse(
-            Summarize(completed, todayPeriod),
-            Summarize(completed, last7DaysPeriod),
-            Summarize(completed, last30DaysPeriod),
-            last30Days
-                .GroupBy(redemption => new { redemption.BranchId, redemption.Branch.Name })
-                .Select(group => new ProviderBranchSummary(
-                    group.Key.BranchId,
-                    group.Key.Name,
-                    group.Count(),
-                    group.Sum(redemption => redemption.TotalAmount)))
-                .OrderByDescending(branch => branch.GrossAmount)
+            new RedemptionWindowSummary(windows?.TodayCount ?? 0, windows?.TodayAmount ?? 0m),
+            new RedemptionWindowSummary(windows?.Last7DaysCount ?? 0, windows?.Last7DaysAmount ?? 0m),
+            new RedemptionWindowSummary(windows?.Last30DaysCount ?? 0, windows?.Last30DaysAmount ?? 0m),
+            branches
+                .Select(branch => new ProviderBranchSummary(
+                    branch.BranchId,
+                    branch.Name,
+                    branch.Count,
+                    branch.Amount))
                 .ToList(),
-            AggregateTopItems(last30Days, byAmount: false),
-            AggregateTopItems(last30Days, byAmount: true));
+            await GetTopItemsAsync(last30Days, byAmount: false, ct),
+            await GetTopItemsAsync(last30Days, byAmount: true, ct));
     }
 
     public async Task<PagedResult<SettlementResponse>> GetSettlementsAsync(
@@ -116,19 +130,11 @@ public sealed class ProviderPortalService(
         CancellationToken ct)
     {
         Provider provider = await GetOwnedProviderAsync(ownerUserId, ct);
-        List<Settlement> settlements = (await SettlementQuery(provider.Id).ToListAsync(ct))
+        PagedResult<Settlement> settlements = await SettlementQuery(provider.Id)
             .OrderByDescending(settlement => settlement.PeriodStartUtc)
-            .ToList();
-        (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
-        return new PagedResult<SettlementResponse>(
-            settlements
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .Select(ToSettlementResponse)
-                .ToList(),
-            normalizedPage,
-            normalizedSize,
-            settlements.Count);
+            .ThenByDescending(settlement => settlement.Id)
+            .ToPagedResultAsync(page, pageSize, ct);
+        return settlements.Map(ToSettlementResponse);
     }
 
     public async Task<SettlementResponse> GetSettlementAsync(
@@ -181,6 +187,7 @@ public sealed class ProviderPortalService(
             redemption.Status,
             redemption.Lines
                 .OrderBy(line => line.CreatedAt)
+                .ThenBy(line => line.Id)
                 .Select(line => new ProviderTransactionLineResponse(
                     line.CatalogItemId,
                     line.ItemNameSnapshot,
@@ -193,39 +200,44 @@ public sealed class ProviderPortalService(
     private static SettlementResponse ToSettlementResponse(Settlement settlement)
         => SettlementResponseMapper.Map(settlement);
 
-    private static RedemptionWindowSummary Summarize(
-        IEnumerable<Redemption> redemptions,
-        UtcPeriod period)
+    private async Task<IReadOnlyList<ProviderTopItem>> GetTopItemsAsync(
+        IQueryable<Redemption> redemptions,
+        bool byAmount,
+        CancellationToken ct)
     {
-        Redemption[] included = redemptions
-            .Where(redemption => SettlementPeriodPolicy.IncludesRedemption(
-                redemption.Status,
-                redemption.CreatedAt,
-                period))
-            .ToArray();
-        return new RedemptionWindowSummary(
-            included.Length,
-            included.Sum(redemption => redemption.TotalAmount));
-    }
-
-    private static IReadOnlyList<ProviderTopItem> AggregateTopItems(
-        IEnumerable<Redemption> redemptions,
-        bool byAmount)
-    {
-        ProviderTopItem[] items = redemptions
-            .SelectMany(redemption => redemption.Lines)
+        string ordinal = db.OrdinalCollation;
+        IQueryable<RedemptionLine> lines = redemptions.SelectMany(redemption => redemption.Lines);
+        var items = lines
             .GroupBy(line => line.CatalogItemId)
-            .Select(group => new ProviderTopItem(
-                group.Key,
-                group.OrderByDescending(line => line.CreatedAt).First().ItemNameSnapshot,
-                group.Sum(line => line.Quantity),
-                group.Sum(line => line.LineTotal)))
-            .ToArray();
-        return (byAmount
-                ? items.OrderByDescending(item => item.Amount).ThenByDescending(item => item.Quantity)
-                : items.OrderByDescending(item => item.Quantity).ThenByDescending(item => item.Amount))
-            .ThenBy(item => item.ItemName, StringComparer.Ordinal)
+            .Select(group => new
+            {
+                ItemId = group.Key,
+                Quantity = group.Sum(line => line.Quantity),
+                Amount = group.Sum(line => line.LineTotal)
+            })
+            .Select(item => new
+            {
+                item.ItemId,
+                item.Quantity,
+                item.Amount,
+                // The name is a snapshot on each line, so a renamed item is listed under its latest name.
+                Name = lines
+                    .Where(line => line.CatalogItemId == item.ItemId)
+                    .OrderByDescending(line => line.CreatedAt)
+                    .ThenByDescending(line => line.Id)
+                    .Select(line => line.ItemNameSnapshot)
+                    .First()
+            });
+        var ranked = byAmount
+            ? items.OrderByDescending(item => item.Amount).ThenByDescending(item => item.Quantity)
+            : items.OrderByDescending(item => item.Quantity).ThenByDescending(item => item.Amount);
+        var top = await ranked
+            .ThenBy(item => EF.Functions.Collate(item.Name, ordinal))
+            .ThenBy(item => item.ItemId)
             .Take(5)
+            .ToListAsync(ct);
+        return top
+            .Select(item => new ProviderTopItem(item.ItemId, item.Name, item.Quantity, item.Amount))
             .ToList();
     }
 }

@@ -35,6 +35,23 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     // Add your feature DbSets here, e.g.:
     // public DbSet<Product> Products => Set<Product>();
 
+    public bool IsSqlite => Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
+
+    /// <summary>
+    /// A collation for <c>EF.Functions.Collate</c> that sorts text like <see cref="StringComparer.Ordinal"/>.
+    /// </summary>
+    public string OrdinalCollation => IsSqlite ? "BINARY" : "Latin1_General_BIN2";
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        base.ConfigureConventions(configurationBuilder);
+        if (IsSqlite)
+        {
+            configurationBuilder.Properties<DateTimeOffset>()
+                .HaveConversion<DateTimeOffsetToUtcTicksConverter>();
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -47,6 +64,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         modelBuilder.Entity<AppUser>()
             .Property(user => user.CreatedAt)
             .IsRequired();
+        modelBuilder.Entity<CairoDay>().HasNoKey().ToView(null);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
     }
 }

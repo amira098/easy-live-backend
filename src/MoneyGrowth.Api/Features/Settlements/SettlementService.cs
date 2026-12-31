@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using MoneyGrowth.Api.Common.Csv;
@@ -52,76 +53,62 @@ public sealed class SettlementService(
                         throw new NotFoundException("The provider was not found.");
                     }
 
-                    List<Settlement> existingSettlements = await db.Settlements
-                        .AsNoTracking()
+                    bool overlapsExisting = await db.Settlements
                         .Where(settlement =>
                             settlement.ProviderId == provider.Id &&
                             !settlement.IsDeleted)
-                        .ToListAsync(ct);
-                    if (existingSettlements.Any(existing => SettlementPeriodPolicy.Overlaps(
-                        new UtcPeriod(existing.PeriodStartUtc, existing.PeriodEndUtc),
-                        period)))
+                        .OverlappingPeriod(period)
+                        .AnyAsync(ct);
+                    if (overlapsExisting)
                     {
                         throw new ConflictException(
                             "A non-deleted settlement already covers part of this provider period.",
                             "settlement_generation_conflict");
                     }
 
-                    HashSet<Guid> settledRedemptionIds = await db.SettlementLines
-                        .AsNoTracking()
-                        .Where(line => line.Kind == SettlementLineKind.Redemption)
-                        .Select(line => line.RedemptionId)
-                        .ToHashSetAsync(ct);
-
-                    List<Redemption> completedRedemptions = await db.Redemptions
-                        .AsNoTracking()
-                        .Include(redemption => redemption.Lines)
-                        .Where(redemption =>
-                            redemption.ProviderId == provider.Id &&
-                            redemption.Status == RedemptionStatus.Completed)
-                        .ToListAsync(ct);
-                    Redemption[] eligibleRedemptions = completedRedemptions
-                        .Where(redemption =>
-                            !settledRedemptionIds.Contains(redemption.Id) &&
-                            SettlementPeriodPolicy.IncludesRedemption(
-                                redemption.Status,
-                                redemption.CreatedAt,
-                                period))
-                        .ToArray();
-
-                    HashSet<Guid> approvedRedemptionIds = await db.SettlementLines
-                        .AsNoTracking()
-                        .Where(line =>
+                    Expression<Func<RedemptionLine, decimal>> lineAmount = valueCalculator.LineAmount;
+                    var eligibleRedemptions = await db.Redemptions
+                        .Where(redemption => redemption.ProviderId == provider.Id)
+                        .CompletedWithin(period)
+                        .Where(redemption => !db.SettlementLines.Any(line =>
                             line.Kind == SettlementLineKind.Redemption &&
-                            line.Settlement.ProviderId == provider.Id &&
-                            !line.Settlement.IsDeleted &&
-                            (line.Settlement.Status == SettlementStatus.Approved ||
-                             line.Settlement.Status == SettlementStatus.Paid))
-                        .Select(line => line.RedemptionId)
-                        .ToHashSetAsync(ct);
-                    HashSet<Guid> adjustedRedemptionIds = await db.SettlementLines
-                        .AsNoTracking()
-                        .Where(line =>
-                            line.Kind == SettlementLineKind.ReversalAdjustment &&
-                            line.Settlement.ProviderId == provider.Id &&
-                            !line.Settlement.IsDeleted)
-                        .Select(line => line.RedemptionId)
-                        .ToHashSetAsync(ct);
+                            line.RedemptionId == redemption.Id))
+                        .OrderBy(redemption => redemption.CreatedAt)
+                        .ThenBy(redemption => redemption.Id)
+                        .Select(redemption => new
+                        {
+                            redemption.Id,
+                            Amount = redemption.Lines.AsQueryable().Sum(lineAmount)
+                        })
+                        .ToListAsync(ct);
+
                     DateTimeOffset now = timeProvider.GetUtcNow();
-                    List<Redemption> reversedRedemptions = await db.Redemptions
-                        .AsNoTracking()
-                        .Include(redemption => redemption.Lines)
+                    var adjustmentCandidates = await db.Redemptions
                         .Where(redemption =>
                             redemption.ProviderId == provider.Id &&
-                            redemption.Status == RedemptionStatus.Reversed)
+                            redemption.Status == RedemptionStatus.Reversed &&
+                            redemption.ReversedAt <= now &&
+                            db.SettlementLines.Any(line =>
+                                line.Kind == SettlementLineKind.Redemption &&
+                                line.RedemptionId == redemption.Id &&
+                                line.Settlement.ProviderId == provider.Id &&
+                                !line.Settlement.IsDeleted &&
+                                (line.Settlement.Status == SettlementStatus.Approved ||
+                                 line.Settlement.Status == SettlementStatus.Paid)) &&
+                            !db.SettlementLines.Any(line =>
+                                line.Kind == SettlementLineKind.ReversalAdjustment &&
+                                line.RedemptionId == redemption.Id &&
+                                line.Settlement.ProviderId == provider.Id &&
+                                !line.Settlement.IsDeleted))
+                        .OrderBy(redemption => redemption.ReversedAt)
+                        .ThenBy(redemption => redemption.Id)
+                        .Select(redemption => new
+                        {
+                            redemption.Id,
+                            redemption.ReversalReason,
+                            Amount = redemption.Lines.AsQueryable().Sum(lineAmount)
+                        })
                         .ToListAsync(ct);
-                    Redemption[] adjustmentCandidates = reversedRedemptions
-                        .Where(redemption =>
-                            redemption.ReversedAt is { } reversedAt &&
-                            reversedAt <= now &&
-                            approvedRedemptionIds.Contains(redemption.Id) &&
-                            !adjustedRedemptionIds.Contains(redemption.Id))
-                        .ToArray();
 
                     var settlement = new Settlement
                     {
@@ -133,25 +120,23 @@ public sealed class SettlementService(
                         PeriodEndUtc = period.End,
                         Status = SettlementStatus.Draft
                     };
-                    foreach (Redemption redemption in eligibleRedemptions)
+                    foreach (var redemption in eligibleRedemptions)
                     {
-                        decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
                         settlement.Lines.Add(new SettlementLine
                         {
                             Kind = SettlementLineKind.Redemption,
                             RedemptionId = redemption.Id,
-                            Amount = amount
+                            Amount = redemption.Amount
                         });
                     }
 
-                    foreach (Redemption redemption in adjustmentCandidates)
+                    foreach (var redemption in adjustmentCandidates)
                     {
-                        decimal amount = redemption.Lines.Sum(valueCalculator.Calculate);
                         settlement.Lines.Add(new SettlementLine
                         {
                             Kind = SettlementLineKind.ReversalAdjustment,
                             RedemptionId = redemption.Id,
-                            Amount = -amount,
+                            Amount = -redemption.Amount,
                             ReversalReason = redemption.ReversalReason
                         });
                     }
@@ -238,28 +223,16 @@ public sealed class SettlementService(
             query = query.Where(settlement => settlement.Status == selectedStatus);
         }
 
-        List<Settlement> settlements = await query.ToListAsync(ct);
-        IEnumerable<Settlement> filtered = settlements;
         if (period is { } selectedPeriod)
         {
-            filtered = filtered.Where(settlement => SettlementPeriodPolicy.Overlaps(
-                new UtcPeriod(settlement.PeriodStartUtc, settlement.PeriodEndUtc),
-                selectedPeriod));
+            query = query.OverlappingPeriod(selectedPeriod);
         }
 
-        List<Settlement> sorted = filtered
+        PagedResult<Settlement> settlements = await query
             .OrderByDescending(settlement => settlement.CreatedAt)
-            .ToList();
-        (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
-        return new PagedResult<SettlementResponse>(
-            sorted
-                .Skip((normalizedPage - 1) * normalizedSize)
-                .Take(normalizedSize)
-                .Select(settlement => SettlementResponseMapper.Map(settlement))
-                .ToList(),
-            normalizedPage,
-            normalizedSize,
-            sorted.Count);
+            .ThenByDescending(settlement => settlement.Id)
+            .ToPagedResultAsync(page, pageSize, ct);
+        return settlements.Map(settlement => SettlementResponseMapper.Map(settlement));
     }
 
     public async Task<SettlementResponse> GetByIdAsync(Guid settlementId, CancellationToken ct)
@@ -374,7 +347,9 @@ public sealed class SettlementService(
 
         var csv = new StringBuilder();
         csv.AppendLine("Kind,ProviderName,RedemptionId,Amount,ReversalReason");
-        foreach (SettlementLine line in settlement.Lines.OrderBy(line => line.CreatedAt))
+        foreach (SettlementLine line in settlement.Lines
+            .OrderBy(line => line.CreatedAt)
+            .ThenBy(line => line.Id))
         {
             csv.Append(Csv(line.Kind.ToString())).Append(',')
                 .Append(Csv(settlement.Provider.Name)).Append(',')

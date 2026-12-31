@@ -22,7 +22,25 @@ public sealed class RedemptionConfiguration : BaseEntityConfiguration<Redemption
         builder.Property(redemption => redemption.CreatedAt).IsRequired();
         builder.HasIndex(redemption => new { redemption.BranchId, redemption.IdempotencyKey }).IsUnique();
         builder.HasIndex(redemption => new { redemption.UserId, redemption.CreatedAt });
-        builder.HasIndex(redemption => new { redemption.ProviderId, redemption.CreatedAt });
+        builder.HasIndex(redemption => new { redemption.ProviderId, redemption.CreatedAt })
+            .IncludeProperties(redemption => new
+            {
+                redemption.Status,
+                redemption.BranchId,
+                redemption.CashierUserId,
+                redemption.TotalAmount
+            });
+        builder.HasIndex(redemption => redemption.CreatedAt)
+            .IncludeProperties(redemption => new
+            {
+                redemption.Status,
+                redemption.ProviderId,
+                redemption.BranchId,
+                redemption.CashierUserId,
+                redemption.TotalAmount
+            });
+        builder.HasIndex(redemption => new { redemption.ProviderId, redemption.ReversedAt })
+            .HasFilter("[Status] = 'Reversed'");
         builder.HasIndex(redemption => redemption.RedemptionTokenId)
             .IsUnique()
             .HasFilter("[RedemptionTokenId] IS NOT NULL");

@@ -84,22 +84,24 @@ public sealed class AdminUserService(
             throw new NotFoundException("The user was not found.");
         }
 
-        List<UserCardStatus> cardStatuses = await db.UserCards.AsNoTracking()
+        Dictionary<UserCardStatus, int> cardCounts = await db.UserCards.AsNoTracking()
             .Where(card => card.UserId == userId)
-            .Select(card => card.Status)
-            .ToListAsync(ct);
+            .GroupBy(card => card.Status)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(group => group.Status, group => group.Count, ct);
         var cards = new AdminUserCardSummary(
-            cardStatuses.Count,
-            cardStatuses.Count(status => status == UserCardStatus.PendingPayment),
-            cardStatuses.Count(status => status == UserCardStatus.Active),
-            cardStatuses.Count(status => status == UserCardStatus.Expired),
-            cardStatuses.Count(status => status == UserCardStatus.Cancelled));
+            cardCounts.Values.Sum(),
+            cardCounts.GetValueOrDefault(UserCardStatus.PendingPayment),
+            cardCounts.GetValueOrDefault(UserCardStatus.Active),
+            cardCounts.GetValueOrDefault(UserCardStatus.Expired),
+            cardCounts.GetValueOrDefault(UserCardStatus.Cancelled));
 
         List<Redemption> redemptions = await db.Redemptions.AsNoTracking()
             .Include(redemption => redemption.Provider)
             .Include(redemption => redemption.Branch)
             .Where(redemption => redemption.UserId == userId)
             .OrderByDescending(redemption => redemption.CreatedAt)
+            .ThenByDescending(redemption => redemption.Id)
             .Take(5)
             .ToListAsync(ct);
         IReadOnlyList<AdminUserRedemptionSummary> recentRedemptions = redemptions
@@ -334,10 +336,15 @@ public sealed class AdminUserService(
             .Where(entry => entry.UserCardBalance.UserCard.UserId == userId);
         (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
         int totalCount = await query.CountAsync(ct);
-        List<AdminUserLedgerEntryResponse> entries = await query
+        // Sorts only the ids, and then reads the full rows of this page alone.
+        IQueryable<Guid> pageIds = query
             .OrderByDescending(entry => entry.Id)
-            .Skip((int)Math.Min((long)(normalizedPage - 1) * normalizedSize, int.MaxValue))
-            .Take(normalizedSize)
+            .Select(entry => entry.Id)
+            .Skip(Paging.Offset(normalizedPage, normalizedSize))
+            .Take(normalizedSize);
+        List<AdminUserLedgerEntryResponse> entries = await db.LedgerEntries.AsNoTracking()
+            .Where(entry => pageIds.Contains(entry.Id))
+            .OrderByDescending(entry => entry.Id)
             .Select(entry => new AdminUserLedgerEntryResponse(
                 entry.Id,
                 entry.UserCardBalance.UserCardId,

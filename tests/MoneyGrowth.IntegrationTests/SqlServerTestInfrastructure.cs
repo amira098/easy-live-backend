@@ -131,7 +131,8 @@ public sealed class SqlServerApiFactory(
     TimeProvider? timeProvider = null,
     int? accountSecurityPermitLimit = null,
     int? reportExportPermitLimit = null,
-    ILoggerProvider? loggerProvider = null)
+    ILoggerProvider? loggerProvider = null,
+    int? reportViewPermitLimit = null)
     : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -156,6 +157,12 @@ public sealed class SqlServerApiFactory(
             {
                 settings["RateLimiting:ReportExportPermitLimit"] =
                     reportPermitLimit.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (reportViewPermitLimit is { } viewPermitLimit)
+            {
+                settings["RateLimiting:ReportViewPermitLimit"] =
+                    viewPermitLimit.ToString(CultureInfo.InvariantCulture);
             }
 
             configuration.AddInMemoryCollection(settings);

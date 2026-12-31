@@ -46,6 +46,7 @@ public sealed class PublicCatalogItemEndpoints : IEndpoint
 
             PagedResult<CatalogItem> paged = await query
                 .OrderBy(item => item.Name)
+                .ThenBy(item => item.Id)
                 .ToPagedResultAsync(page, pageSize, ct);
 
             PagedResult<CatalogItemResponse> response = new(

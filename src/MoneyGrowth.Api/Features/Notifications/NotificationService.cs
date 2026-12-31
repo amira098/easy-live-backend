@@ -23,35 +23,11 @@ public sealed class NotificationService(AppDbContext db, TimeProvider timeProvid
             query = query.Where(notification => !notification.IsRead);
         }
 
-        if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
-        {
-            List<Notification> allMatching = await query.ToListAsync(ct);
-            List<NotificationResponse> sorted = allMatching
-                .OrderByDescending(notification => notification.CreatedAt)
-                .ThenByDescending(notification => notification.Id)
-                .Select(ToResponse)
-                .ToList();
-            (int normalizedPage, int normalizedSize) = Paging.Normalize(page, pageSize);
-            return new PagedResult<NotificationResponse>(
-                sorted
-                    .Skip((normalizedPage - 1) * normalizedSize)
-                    .Take(normalizedSize)
-                    .ToList(),
-                normalizedPage,
-                normalizedSize,
-                sorted.Count);
-        }
-
         PagedResult<Notification> result = await query
             .OrderByDescending(notification => notification.CreatedAt)
             .ThenByDescending(notification => notification.Id)
             .ToPagedResultAsync(page, pageSize, ct);
-
-        return new PagedResult<NotificationResponse>(
-            result.Items.Select(ToResponse).ToList(),
-            result.Page,
-            result.PageSize,
-            result.TotalCount);
+        return result.Map(ToResponse);
     }
 
     public async Task<bool> MarkReadAsync(Guid userId, Guid notificationId, CancellationToken ct)

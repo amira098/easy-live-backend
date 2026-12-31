@@ -9,11 +9,13 @@ public static class SettlementResponseMapper
         List<SettlementLineResponse> redemptionLines = settlement.Lines
             .Where(line => line.Kind == SettlementLineKind.Redemption)
             .OrderBy(line => line.CreatedAt)
+            .ThenBy(line => line.Id)
             .Select(ToLineResponse)
             .ToList();
         List<SettlementLineResponse> adjustments = settlement.Lines
             .Where(line => line.Kind == SettlementLineKind.ReversalAdjustment)
             .OrderBy(line => line.CreatedAt)
+            .ThenBy(line => line.Id)
             .Select(ToLineResponse)
             .ToList();
 

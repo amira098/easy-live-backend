@@ -15,6 +15,14 @@ public static class Paging
         return (normalizedPage, normalizedSize);
     }
 
+    /// <summary>Rows to skip for a normalized page, capped so that a huge page number cannot overflow.</summary>
+    public static int Offset(int page, int pageSize)
+        => (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
+
+    /// <summary>Converts the items of a page and keeps its paging values.</summary>
+    public static PagedResult<TResult> Map<T, TResult>(this PagedResult<T> page, Func<T, TResult> convert)
+        => new(page.Items.Select(convert).ToList(), page.Page, page.PageSize, page.TotalCount);
+
     /// <summary>
     /// Executes a count and a page query. The query MUST already be ordered, otherwise paging is not deterministic.
     /// </summary>
@@ -27,10 +35,9 @@ public static class Paging
         (int normalizedPage, int normalizedSize) = Normalize(page, pageSize);
 
         int totalCount = await orderedQuery.CountAsync(cancellationToken);
-        int skip = (int)Math.Min((long)(normalizedPage - 1) * normalizedSize, int.MaxValue);
 
         List<T> items = await orderedQuery
-            .Skip(skip)
+            .Skip(Offset(normalizedPage, normalizedSize))
             .Take(normalizedSize)
             .ToListAsync(cancellationToken);
 
