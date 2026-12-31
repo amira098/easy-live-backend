@@ -3,7 +3,7 @@
 @cashierToken = replace-with-cashier-jwt
 @qr = one-time-random-token-value
 @itemId = d7787469-c620-465a-a74f-2574b36b6b32
-@idempotencyKey = branch-checkout-20260101-00042
+@idempotencyKey = 3f2b8c1e-7a4d-4e9b-9c65-1d0e8f7a6b52
 
 ### User: create a QR token
 POST {{baseUrl}}/api/redemptions/qr

@@ -35,7 +35,7 @@ the title `Active card required` and one of these codes:
 
 The cashier must belong to an active branch for the provider. Confirmation uses
 an idempotency key and atomically records balance deductions, ledger entries,
-and notification data. A retry with the same branch, key and basket returns the
+and notification data. A retry with the same branch, key, QR and basket returns the
 original result with `200`, including a retry sent while the first call is still
 running: it waits for that call and returns its result. A network retry with the
 same key is therefore safe and never deducts twice.
@@ -44,11 +44,40 @@ A `409` from confirm means a genuine conflict:
 
 | `code` | Returned when |
 |---|---|
-| `redemption_confirmation_conflict` | The key already completed a redemption with a different basket, or the database reported a conflicting write |
+| `redemption_confirmation_conflict` | The key already completed a redemption with a different QR or a different basket, or the database reported a conflicting write |
 | none | The QR was already used with a different key, was cancelled or replaced, or another update to the same balance or QR kept winning |
 
 If the first call is still running after about 15 seconds, the retry returns `503`
 `redemption_confirmation_unavailable` with `Retry-After`. Retry with the same key.
+
+Example confirm request:
+
+```json
+{
+  "token": "<raw-qr-token>",
+  "items": [
+    {
+      "catalogItemId": "33333333-3333-4333-8333-333333333333",
+      "quantity": 1
+    }
+  ],
+  "idempotencyKey": "3f2b8c1e-7a4d-4e9b-9c65-1d0e8f7a6b52"
+}
+```
+
+Idempotency key rules for the cashier app:
+
+- Generate a new random UUID for every confirm screen or attempt.
+- Reuse a key only to retry the identical request: same QR and same basket. After
+  a network failure, retry with the same key before starting anything new.
+- A changed basket, a new QR or a new customer always gets a new key.
+- Never derive the key from a counter, the branch or the date. Two devices can
+  then produce the same key for different customers, and the second one gets `409`.
+
+`Redemption.RedemptionTokenId` records the QR that each redemption used, and is
+unique when set. It is null for redemptions made before migration
+`Phase8DRedemptionTokenLink`. A retry of one of those is accepted only with a used
+QR of the same customer.
 
 Goods items deduct only `GoodsCredit`. Service items deduct matching
 `ServiceUnits` first and then `ServiceCredit`; neither item type can consume the
@@ -94,7 +123,7 @@ Recommended cashier flow:
 1. Scan the QR.
 2. Always quote the basket before confirming it.
 3. If the quote fails, never confirm. Show the reason, change the basket and
-   quote again. Five failed confirms lock the customer's QR (`423`).
+   quote again. A changed basket needs a new idempotency key. Five failed confirms lock the customer's QR (`423`).
 4. If the quote succeeds, confirm the same basket.
 5. If confirm is still rejected, for example because the balance changed, go back
    to step 2.

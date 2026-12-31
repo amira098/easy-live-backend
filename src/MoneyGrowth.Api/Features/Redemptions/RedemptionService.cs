@@ -189,7 +189,7 @@ public sealed class RedemptionService(
                         ct);
                     if (existing is not null)
                     {
-                        return (ToReplayResponse(existing, request), (Guid?)null);
+                        return (await ToReplayResponseAsync(existing, request, ct), (Guid?)null);
                     }
 
                     RedemptionToken token = await GetUsableTokenAsync(request.Token, ct, tracking: true);
@@ -213,6 +213,7 @@ public sealed class RedemptionService(
                         BranchId = cashier.Branch.Id,
                         ProviderId = cashier.Provider.Id,
                         CashierUserId = cashierUserId,
+                        RedemptionTokenId = token.Id,
                         TotalAmount = plan.TotalAmount,
                         Status = RedemptionStatus.Completed,
                         IdempotencyKey = request.IdempotencyKey,
@@ -642,28 +643,56 @@ public sealed class RedemptionService(
     {
         CashierContext cashier = await GetCashierContextAsync(cashierUserId, ct);
         Redemption? existing = await FindByIdempotencyKeyAsync(cashier.Branch.Id, request.IdempotencyKey, ct);
-        return existing is null ? null : ToReplayResponse(existing, request);
+        return existing is null ? null : await ToReplayResponseAsync(existing, request, ct);
     }
 
-    private static RedemptionResponse ToReplayResponse(Redemption existing, ConfirmRedemptionRequest request)
+    /// <summary>
+    /// Returns the original result, but only to a retry of the identical request. Every path that finds a redemption
+    /// by its idempotency key must go through here, so a reused key never returns another customer's redemption.
+    /// </summary>
+    private async Task<RedemptionResponse> ToReplayResponseAsync(
+        Redemption existing,
+        ConfirmRedemptionRequest request,
+        CancellationToken ct)
     {
-        Dictionary<Guid, int> originalBasket = existing.Lines
-            .GroupBy(line => line.CatalogItemId)
-            .ToDictionary(group => group.Key, group => group.Sum(line => line.Quantity));
-        Dictionary<Guid, int> requestedBasket = request.Items
-            .GroupBy(item => item.CatalogItemId)
-            .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));
-        bool isSameBasket = originalBasket.Count == requestedBasket.Count &&
-            originalBasket.All(item =>
-                requestedBasket.TryGetValue(item.Key, out int quantity) && quantity == item.Value);
-        if (!isSameBasket)
+        if (!await IsSameQrTokenAsync(existing, request.Token, ct) || !IsSameBasket(existing, request.Items))
         {
             throw new ConflictException(
-                "The idempotency key was already used for a redemption with different items.",
+                "The idempotency key was already used for a redemption with a different QR token or different items.",
                 "redemption_confirmation_conflict");
         }
 
         return ToRedemptionResponse(existing);
+    }
+
+    private async Task<bool> IsSameQrTokenAsync(Redemption existing, string tokenValue, CancellationToken ct)
+    {
+        string tokenHash = HashToken(tokenValue);
+        if (existing.RedemptionToken is { } usedToken)
+        {
+            return usedToken.TokenHash == tokenHash;
+        }
+
+        // Redemptions older than the link only prove the customer, so accept any used QR token of that customer.
+        return await db.RedemptionTokens.AsNoTracking().AnyAsync(
+            token =>
+                token.TokenHash == tokenHash &&
+                token.UserId == existing.UserId &&
+                token.Status == RedemptionTokenStatus.Used,
+            ct);
+    }
+
+    private static bool IsSameBasket(Redemption existing, IReadOnlyList<RedemptionItemRequest> requestedItems)
+    {
+        Dictionary<Guid, int> originalBasket = existing.Lines
+            .GroupBy(line => line.CatalogItemId)
+            .ToDictionary(group => group.Key, group => group.Sum(line => line.Quantity));
+        Dictionary<Guid, int> requestedBasket = requestedItems
+            .GroupBy(item => item.CatalogItemId)
+            .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));
+        return originalBasket.Count == requestedBasket.Count &&
+            originalBasket.All(item =>
+                requestedBasket.TryGetValue(item.Key, out int quantity) && quantity == item.Value);
     }
 
     // The key is hashed because it can be longer than a lock resource name allows.
@@ -682,6 +711,7 @@ public sealed class RedemptionService(
         CancellationToken ct)
         => await db.Redemptions
             .AsNoTracking()
+            .Include(redemption => redemption.RedemptionToken)
             .Include(redemption => redemption.Lines)
                 .ThenInclude(line => line.Allocations)
                     .ThenInclude(allocation => allocation.UserCardBalance)

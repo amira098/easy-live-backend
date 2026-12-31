@@ -81,6 +81,12 @@ public sealed class SqlServerMigrationTests
                 "AND name = N'IX_CardExpiryNotifications_CardId_ThresholdDays' AND is_unique = 1")
             .SingleAsync();
         Assert.Equal(1, uniqueIndexes);
+        long tokenLinkIndexes = await db.Database.SqlQueryRaw<long>(
+                "SELECT COUNT_BIG(*) AS [Value] FROM sys.indexes " +
+                "WHERE object_id = OBJECT_ID(N'[dbo].[Redemptions]') " +
+                "AND name = N'IX_Redemptions_RedemptionTokenId' AND is_unique = 1 AND has_filter = 1")
+            .SingleAsync();
+        Assert.Equal(1, tokenLinkIndexes);
     }
 
     [SqlServerFact]

@@ -857,6 +857,9 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                     b.Property<Guid>("ProviderId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("RedemptionTokenId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("ReversalNotes")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
@@ -889,6 +892,10 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("RedemptionTokenId")
+                        .IsUnique()
+                        .HasFilter("[RedemptionTokenId] IS NOT NULL");
 
                     b.HasIndex("BranchId", "IdempotencyKey")
                         .IsUnique();
@@ -1541,6 +1548,11 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("MoneyGrowth.Api.Domain.RedemptionToken", "RedemptionToken")
+                        .WithMany()
+                        .HasForeignKey("RedemptionTokenId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("MoneyGrowth.Api.Domain.AppUser", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
@@ -1550,6 +1562,8 @@ namespace MoneyGrowth.Api.Persistence.Migrations
                     b.Navigation("Branch");
 
                     b.Navigation("Provider");
+
+                    b.Navigation("RedemptionToken");
 
                     b.Navigation("User");
                 });

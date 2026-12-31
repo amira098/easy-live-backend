@@ -136,6 +136,8 @@ public sealed class SqlServerConcurrencyTests
             {
                 response.Dispose();
             }
+
+            await AssertSameKeyForTwoCustomersRedeemsOnlyOneAsync(factory, iteration);
         }
     }
 
@@ -382,6 +384,102 @@ public sealed class SqlServerConcurrencyTests
         Assert.True(remaining >= 0m);
         adjustment.Dispose();
         redemption.Dispose();
+    }
+
+    /// <summary>
+    /// Two customers at one cashier, one shared key, parallel calls: only one customer is redeemed, and no call for
+    /// the other customer may succeed or see that redemption.
+    /// </summary>
+    private static async Task AssertSameKeyForTwoCustomersRedeemsOnlyOneAsync(
+        SqlServerApiFactory factory,
+        int iteration)
+    {
+        using RedemptionFixture fixture = await CreateRedemptionFixtureAsync(factory, 100m, 5m);
+        (HttpClient secondClient, Guid secondBalanceId) = await CreateCustomerWithBalanceAsync(factory, 100m);
+        using HttpClient secondCustomer = secondClient;
+        CreateRedemptionTokenResponse[] tokens =
+            [await CreateQrAsync(fixture.UserClient), await CreateQrAsync(secondCustomer)];
+        Guid[] balanceIds = [fixture.BalanceId, secondBalanceId];
+        string idempotencyKey = $"two-customers-{iteration}";
+
+        HttpResponseMessage[] responses = await Task.WhenAll(
+            Enumerable.Range(0, 20)
+                .Select(index => fixture.CashierClient.PostAsJsonAsync(
+                    "/api/provider/redemptions/confirm",
+                    ConfirmRequest(tokens[index % 2].Token, fixture.ItemId, idempotencyKey))));
+        string diagnostics = $"two customers {iteration}: {await DescribeResponsesAsync(responses)}";
+
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Redemption redemption = await db.Redemptions
+            .SingleAsync(item => item.BranchId == fixture.BranchId);
+        int winner = redemption.UserId == GetUserId(fixture.UserClient) ? 0 : 1;
+        int loser = 1 - winner;
+        for (int index = 0; index < responses.Length; index++)
+        {
+            string body = await responses[index].Content.ReadAsStringAsync();
+            if (index % 2 == winner)
+            {
+                Assert.True(responses[index].StatusCode == HttpStatusCode.OK, diagnostics);
+                Assert.Equal(
+                    redemption.Id,
+                    JsonSerializer.Deserialize<RedemptionResponse>(body, JsonOptions)!.Id);
+            }
+            else
+            {
+                Assert.True(responses[index].StatusCode == HttpStatusCode.Conflict, diagnostics);
+                Assert.Equal("redemption_confirmation_conflict", ReadProblemDetail(body, "code"));
+            }
+
+            responses[index].Dispose();
+        }
+
+        Dictionary<Guid, decimal> remaining = await db.UserCardBalances
+            .Where(item => balanceIds.Contains(item.Id))
+            .ToDictionaryAsync(item => item.Id, item => item.RemainingAmount);
+        Assert.Equal(95m, remaining[balanceIds[winner]]);
+        Assert.Equal(100m, remaining[balanceIds[loser]]);
+        LedgerEntry entry = await db.LedgerEntries
+            .SingleAsync(item => balanceIds.Contains(item.UserCardBalanceId));
+        Assert.Equal(balanceIds[winner], entry.UserCardBalanceId);
+        Assert.Equal(-5m, entry.Amount);
+        RedemptionToken loserToken = await db.RedemptionTokens
+            .SingleAsync(item => item.Id == tokens[loser].TokenId);
+        Assert.Equal(RedemptionTokenStatus.Active, loserToken.Status);
+        Assert.Equal(0, loserToken.FailedAttempts);
+    }
+
+    private static async Task<(HttpClient Client, Guid BalanceId)> CreateCustomerWithBalanceAsync(
+        SqlServerApiFactory factory,
+        decimal balanceAmount)
+    {
+        HttpClient client = await CreateUserClientAsync(factory, Roles.User);
+        var balance = new UserCardBalance
+        {
+            UserCard = new UserCard
+            {
+                UserId = GetUserId(client),
+                CardPlanId = Guid.CreateVersion7(),
+                CardPlanGroupId = Guid.CreateVersion7(),
+                PurchasedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                ActivatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                ExpiresAt = DateTimeOffset.UtcNow.AddDays(10),
+                Status = UserCardStatus.Active,
+                PricePaid = 100m,
+                PlanName = "Concurrency card",
+                GroupName = "Concurrency group",
+                GroupType = CardPlanGroupType.Group
+            },
+            Kind = CardPlanEntitlementKind.GoodsCredit,
+            InitialAmount = balanceAmount,
+            RemainingAmount = balanceAmount,
+            RowVersion = [1]
+        };
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.UserCardBalances.Add(balance);
+        await db.SaveChangesAsync();
+        return (client, balance.Id);
     }
 
     private static async Task AssertDeductedOnceAsync(

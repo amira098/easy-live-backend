@@ -93,7 +93,7 @@ Login ناجح
 | أول دخول | `GET /api/auth/me` ثم `POST /api/auth/change-password` | الحساب الجديد يأتي بكلمة مرور مؤقتة و`mustChangePassword=true`؛ راجع القسم 2 |
 | Scan | `POST /api/provider/redemptions/scan` | validates QR ويعرض client balance |
 | Quote | `POST /api/provider/redemptions/quote` | إلزامي قبل كل Confirm؛ dry run لا يكتب خصماً ولا يُحسب محاولة فاشلة |
-| Confirm | `POST /api/provider/redemptions/confirm` | فقط بعد نجاح Quote لنفس السلة؛ نفس `IdempotencyKey` لكل retries |
+| Confirm | `POST /api/provider/redemptions/confirm` | فقط بعد نجاح Quote لنفس السلة؛ UUID جديد لكل محاولة Confirm، ونفس `IdempotencyKey` فقط لإعادة الطلب نفسه (القسم 5) |
 
 الكاشير يحتاج إسناداً نشطاً واحداً لفرع واحد.
 
@@ -176,7 +176,7 @@ HTTP status؛ اعرض `detail` المختصر أو `code` mapping.
 | 404 | none | العنصر أو المورد غير موجود |
 | 409 | `settlement_generation_conflict` | توجد تسوية متداخلة أو تعارضت العملية؛ لا تعد المحاولة تلقائياً |
 | 409 | `settlement_update_conflict` | تغيرت حالة التسوية؛ حدّث الصفحة |
-| 409 | `redemption_confirmation_conflict` | تعارض حقيقي فقط: المفتاح نفسه أكمل عملية بسلة مختلفة، أو تعارض مع تحديث آخر. إعادة نفس الطلب بنفس المفتاح ترجع `200` وليس هذا الكود. لا تعد إرسال Confirm تلقائياً؛ امسح QR نفسه لمعرفة الحالة (القسم 5) |
+| 409 | `redemption_confirmation_conflict` | تعارض حقيقي فقط: المفتاح نفسه أكمل عملية بـ QR مختلف أو سلة مختلفة، أو تعارض مع تحديث آخر. إعادة نفس الطلب بنفس المفتاح ترجع `200` وليس هذا الكود. لا تعد إرسال Confirm تلقائياً؛ امسح QR نفسه لمعرفة الحالة (القسم 5) |
 | 409 | `redemption_reversal_conflict` | تعارض عكس الاسترداد؛ حدّث وافحص الحالة |
 | 409 | `card_activation_conflict` | تعارض تفعيل البطاقة؛ حدّث البطاقة |
 | 409 | `balance_adjustment_conflict` | تعارض تعديل الرصيد؛ حدّث الرصيد |
@@ -224,21 +224,24 @@ token أو refresh/access token.
   فقط. إذا فشل مجدداً توقف واعرض الوضع المؤقت.
 - `423 Locked` من Scan أو Quote أو Confirm: لا retry. QR مقفل نهائياً لهذه الحالة؛ أنشئ QR جديداً من
   العميل.
-- `Cashier confirm`: احتفظ بـ `IdempotencyKey` ثابتاً داخل شاشة العملية. استخدمه في
-  كل automatic retry وإعادة تشغيل Confirm لنفس السلة والQR. لا ينشئ request جديد
-  بمفتاح مختلف عند network uncertainty.
-- إعادة Confirm بنفس `IdempotencyKey` ونفس السلة ترجع النتيجة الأصلية بـ `200`، حتى لو وصلت أثناء
+- قواعد `IdempotencyKey` في Confirm:
+  - ولّد UUID عشوائياً جديداً لكل شاشة/محاولة Confirm.
+  - أعد استخدام المفتاح فقط لإعادة الطلب نفسه: نفس QR ونفس السلة. عند network uncertainty أعد
+    الطلب بنفس المفتاح أولاً، ولا تبدأ عملية جديدة قبل معرفة نتيجته.
+  - تغيير السلة أو QR جديد أو عميل جديد يحتاج دائماً مفتاحاً جديداً.
+  - لا تشتق المفتاح أبداً من عداد أو من الفرع أو من التاريخ؛ فقد يولّد جهازان المفتاح نفسه لعميلين
+    مختلفين.
+- إعادة Confirm بنفس `IdempotencyKey` ونفس QR ونفس السلة ترجع النتيجة الأصلية بـ `200`، حتى لو وصلت أثناء
   تنفيذ الطلب الأول: تنتظره ثم ترجع نتيجته، ولا يتكرر الخصم. إذا طال الانتظار (حوالي 15 ثانية) يرجع
   `503 redemption_confirmation_unavailable`؛ اتبع `Retry-After` وأعد المحاولة بنفس المفتاح.
-- كل عملية جديدة (سلة أو QR مختلف بعد عملية مكتملة) تحتاج `IdempotencyKey` جديداً. المفتاح المستخدم في
-  عملية مكتملة مع سلة مختلفة يرجع `409 redemption_confirmation_conflict` ولا يُخصم شيء.
+- المفتاح المستخدم في عملية مكتملة يرجع `409 redemption_confirmation_conflict` إذا أُرسل مع QR مختلف أو سلة
+  مختلفة، ولا يُخصم شيء.
 - إذا رجع Confirm بـ `409 redemption_confirmation_conflict` فلا ترسله مرة أخرى
   تلقائياً. امسح QR نفسه (Scan) أولاً لمعرفة ما حدث:
   - رجع `409` ومعه `The QR token has already been used.`: العملية اكتملت بالفعل؛ لا
     تكررها.
-  - نجح Scan: لم يُخصم شيء بهذا الرمز؛ ابدأ من Quote ثم Confirm بنفس
-    `idempotencyKey`، إلا إذا كان المفتاح مستخدماً في عملية سابقة مكتملة؛ عندها استخدم
-    مفتاحاً جديداً لهذه العملية.
+  - نجح Scan: لم يُخصم شيء بهذا الرمز؛ ابدأ من Quote ثم Confirm بـ
+    `idempotencyKey` جديد.
   - رجع أن QR منتهٍ أو ملغى: لم يُخصم شيء بهذا الرمز؛ اطلب من العميل QR جديداً
     وابدأ من Scan.
 - إنشاء QR ينشّط QR جديداً ويلغي QR نشطاً سابقاً لنفس المستخدم.
@@ -704,7 +707,7 @@ Confirm يمتلك أيضاً `idempotencyKey`:
       "quantity": 1
     }
   ],
-  "idempotencyKey": "cashier-branch-20261228-0001"
+  "idempotencyKey": "3f2b8c1e-7a4d-4e9b-9c65-1d0e8f7a6b52"
 }
 ```
 
@@ -743,10 +746,10 @@ Confirm response `200`:
   "providerId": "22222222-2222-4222-8222-222222222222",
   "totalAmount": 20.00,
   "status": "Completed",
-  "idempotencyKey": "cashier-branch-20261228-0001",
+  "idempotencyKey": "3f2b8c1e-7a4d-4e9b-9c65-1d0e8f7a6b52",
   "createdAt": "2026-12-28T10:40:00+00:00",
   "lines": []
 }
 ```
 
-في جميع retries، أرسل نفس `token`, `items`, و`idempotencyKey`.
+في جميع retries، أرسل نفس `token`, `items`, و`idempotencyKey`. إذا تغيّر أي من `token` أو `items` فولّد UUID جديداً.

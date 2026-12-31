@@ -23,6 +23,13 @@ public sealed class RedemptionConfiguration : BaseEntityConfiguration<Redemption
         builder.HasIndex(redemption => new { redemption.BranchId, redemption.IdempotencyKey }).IsUnique();
         builder.HasIndex(redemption => new { redemption.UserId, redemption.CreatedAt });
         builder.HasIndex(redemption => new { redemption.ProviderId, redemption.CreatedAt });
+        builder.HasIndex(redemption => redemption.RedemptionTokenId)
+            .IsUnique()
+            .HasFilter("[RedemptionTokenId] IS NOT NULL");
+        builder.HasOne(redemption => redemption.RedemptionToken)
+            .WithMany()
+            .HasForeignKey(redemption => redemption.RedemptionTokenId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(redemption => redemption.User)
             .WithMany()
             .HasForeignKey(redemption => redemption.UserId)

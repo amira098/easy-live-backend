@@ -68,7 +68,7 @@ MoneyGrowth هو Web API لإدارة شراء بطاقات مسبقة الدف�
 | `UserCardBalance` | `UserCardId`، `Kind`، `CategoryId?`، `ServiceCode?`، `InitialAmount`، `RemainingAmount`، `RowVersion` | `UserCard`؛ عدة `LedgerEntry` و`RedemptionLineAllocation` |
 | `LedgerEntry` | `UserCardBalanceId`، `Type` (`Purchase`/`Redemption`/`Refund`/`Adjustment`)، `Amount`، `BalanceAfter`، نوع/معرف المرجع، `IdempotencyKey?`، `Note?`، `CreatedAt` | `UserCardBalance` |
 | `RedemptionToken` | `UserId`، `TokenHash`، `ExpiresAt`، `Status`، `UsedAt?`، `FailedAttempts`، `RowVersion` | `AppUser`؛ مؤشر فريد لرمز نشط واحد لكل مستخدم |
-| `Redemption` | المستخدم والفرع والمزود والكاشير، `TotalAmount`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider`؛ عدة `RedemptionLine` و`SettlementLine` |
+| `Redemption` | المستخدم والفرع والمزود والكاشير، `RedemptionTokenId?`، `TotalAmount`، `Status`، `IdempotencyKey`، معلومات العكس، `RowVersion` | `AppUser` و`Branch` و`Provider`؛ عدة `RedemptionLine` و`SettlementLine` |
 | `RedemptionLine` | `RedemptionId`، `CatalogItemId`، النوع والاسم والسعر كوحدات Snapshot، `Quantity`، `LineTotal` | `Redemption`؛ عدة تخصيصات |
 | `RedemptionLineAllocation` | `RedemptionLineId`، `UserCardBalanceId`، `AmountOrUnitsDeducted` | سطر الاسترداد والرصيد المستخدم |
 | `Settlement` | `ProviderId`، تواريخ الفترة المحلية وUTC، `TotalAmount`، `Status`، حقول الموافقة والدفع، `IsDeleted`، `RowVersion` | `Provider`؛ عدة `SettlementLine`؛ حقلا `ApprovedBy` و`PaidBy` يشيران إلى `AppUser` |
@@ -149,6 +149,7 @@ erDiagram
 10. `20261222141407_Phase8BNotificationsAndDevices`
 11. `20261224145014_Phase8A2AccountSecurity`
 12. `20261230141841_Phase8CStaffAccounts`
+13. `20261231102211_Phase8DRedemptionTokenLink`
 
 ## 5. جرد نقاط النهاية الفعلي
 
@@ -320,7 +321,7 @@ Swagger UI موجود في Development فقط. لا توجد حالياً مسا
 - QR عشوائي بـ 32 بايت، مشفر Base64Url، صلاحية 90 ثانية؛ يخزن SHA-256 فقط، ويعاد الرمز الخام عند الإنشاء.
 - لا يبقى للمستخدم أكثر من QR واحد بحالة `Active`. إنشاء واحد جديد يلغي السابق.
 - بعد خمس محاولات confirm فاشلة من نوع business errors التي تسجل على الرمز، يصل QR إلى lock ويعيد confirm حالة `423`; حالات الرمز المستخدم/الملغى/المنتهي لا تعاد كعملية جديدة.
-- مفتاح idempotency للاسترداد فريد لكل `(BranchId, IdempotencyKey)`. استدعاء confirm مجدداً بالمفتاح نفسه يعيد النتيجة الأصلية بدلاً من الخصم ثانية.
+- مفتاح idempotency للاسترداد فريد لكل `(BranchId, IdempotencyKey)`. استدعاء confirm مجدداً بالمفتاح نفسه ونفس QR ونفس السلة يعيد النتيجة الأصلية بدلاً من الخصم ثانية؛ أما QR أو سلة مختلفة فترجع `409 redemption_confirmation_conflict`.
 - الكاشير يحتاج إسناداً نشطاً واحداً بالضبط إلى فرع واحد. يجب أن يكون الموظف والفرع والمزود نشطين؛ ويسمح الدور الوظيفي `Cashier` أو `Manager`.
 
 ### التسويات والعكس

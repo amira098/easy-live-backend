@@ -232,6 +232,66 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameIdempotencyKeyWithAnotherCustomersQr_ReturnsConflictAndDeductsNothing(
+        bool firstRedemptionPredatesTokenLink)
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        using RedemptionFixture other = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        await MakeBalanceValidEverywhereAsync(other.BalanceId);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        CreateRedemptionTokenResponse otherToken = await CreateQrAsync(other.UserClient);
+        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, "same-key-customers");
+
+        RedemptionResponse first = await ConfirmOkAsync(fixture.CashierClient, request);
+        if (firstRedemptionPredatesTokenLink)
+        {
+            await ClearTokenLinkAsync(first.Id);
+        }
+        else
+        {
+            Assert.Equal(token.TokenId, await GetLinkedTokenIdAsync(first.Id));
+        }
+
+        await AssertConfirmConflictAsync(fixture.CashierClient, request with { Token = otherToken.Token });
+        Assert.Equal(first.Id, (await ConfirmOkAsync(fixture.CashierClient, request)).Id);
+
+        Assert.Equal(90m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(100m, await GetRemainingBalanceAsync(other.BalanceId));
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+        Assert.Equal(0, await GetFailedAttemptsAsync(otherToken.TokenId));
+
+        // The rejected QR is still usable with a key of its own.
+        await ConfirmOkAsync(
+            fixture.CashierClient,
+            request with { Token = otherToken.Token, IdempotencyKey = "second-customer-key" });
+        Assert.Equal(90m, await GetRemainingBalanceAsync(other.BalanceId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameIdempotencyKeyWithNewQrOfSameCustomer_ReturnsConflictAndDeductsNothing(
+        bool firstRedemptionPredatesTokenLink)
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, "same-key-new-qr");
+        RedemptionResponse first = await ConfirmOkAsync(fixture.CashierClient, request);
+        if (firstRedemptionPredatesTokenLink)
+        {
+            await ClearTokenLinkAsync(first.Id);
+        }
+
+        CreateRedemptionTokenResponse newToken = await CreateQrAsync(fixture.UserClient);
+        await AssertConfirmConflictAsync(fixture.CashierClient, request with { Token = newToken.Token });
+
+        Assert.Equal(90m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+    }
+
     [Fact]
     public async Task GoodsRedemptionChangesOnlyGoodsBalanceInWalletSummary()
     {
@@ -793,6 +853,59 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
         return await db.RedemptionTokens
             .Where(token => token.Id == tokenId)
             .Select(token => token.FailedAttempts)
+            .SingleAsync();
+    }
+
+    private static async Task<RedemptionResponse> ConfirmOkAsync(
+        HttpClient cashierClient,
+        ConfirmRedemptionRequest request)
+    {
+        using HttpResponseMessage response = await cashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))!;
+    }
+
+    private static async Task AssertConfirmConflictAsync(
+        HttpClient cashierClient,
+        ConfirmRedemptionRequest request)
+    {
+        using HttpResponseMessage response = await cashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains(
+            "redemption_confirmation_conflict",
+            await response.Content.ReadAsStringAsync(),
+            StringComparison.Ordinal);
+    }
+
+    private async Task MakeBalanceValidEverywhereAsync(Guid balanceId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.UserCardBalances
+            .Where(item => item.Id == balanceId)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.CategoryId, (Guid?)null));
+    }
+
+    private async Task ClearTokenLinkAsync(Guid redemptionId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Redemptions
+            .Where(item => item.Id == redemptionId)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.RedemptionTokenId, (Guid?)null));
+    }
+
+    private async Task<Guid?> GetLinkedTokenIdAsync(Guid redemptionId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Redemptions
+            .Where(item => item.Id == redemptionId)
+            .Select(item => item.RedemptionTokenId)
             .SingleAsync();
     }
 

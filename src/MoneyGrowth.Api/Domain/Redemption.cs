@@ -15,6 +15,10 @@ public sealed class Redemption : BaseEntity
     public Guid ProviderId { get; set; }
     public Provider Provider { get; set; } = null!;
     public Guid CashierUserId { get; set; }
+
+    /// <summary>The QR token this redemption used. Null only for redemptions older than this column.</summary>
+    public Guid? RedemptionTokenId { get; set; }
+    public RedemptionToken? RedemptionToken { get; set; }
     public decimal TotalAmount { get; set; }
     public RedemptionStatus Status { get; set; } = RedemptionStatus.Completed;
     public string IdempotencyKey { get; set; } = string.Empty;
