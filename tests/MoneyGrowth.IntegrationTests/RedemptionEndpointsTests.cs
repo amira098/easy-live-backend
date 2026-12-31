@@ -210,6 +210,29 @@ public sealed class RedemptionEndpointsTests(ApiFactory factory)
     }
 
     [Fact]
+    public async Task SameIdempotencyKeyWithDifferentBasket_ReturnsConflictWithoutSecondDeduction()
+    {
+        using RedemptionFixture fixture = await CreateFixtureAsync(balanceAmount: 100m, itemPrice: 10m);
+        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, "same-key-basket");
+
+        using HttpResponseMessage first = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request);
+        using HttpResponseMessage differentBasket = await fixture.CashierClient.PostAsJsonAsync(
+            "/api/provider/redemptions/confirm",
+            request with { Items = [new RedemptionItemRequest(fixture.ItemId, 2)] });
+        string body = await differentBasket.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, differentBasket.StatusCode);
+        Assert.Contains("redemption_confirmation_conflict", body, StringComparison.Ordinal);
+        Assert.Equal(90m, await GetRemainingBalanceAsync(fixture.BalanceId));
+        Assert.Equal(1, await CountRedemptionsAsync(fixture.BranchId));
+        Assert.Equal(0, await GetFailedAttemptsAsync(token.TokenId));
+    }
+
+    [Fact]
     public async Task GoodsRedemptionChangesOnlyGoodsBalanceInWalletSummary()
     {
         using RedemptionFixture fixture = await CreateFixtureAsync(

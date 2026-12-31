@@ -11,9 +11,15 @@ internal static class SqlServerApplicationLock
 {
     private const int LockTimeoutMilliseconds = 5_000;
 
+    /// <summary>
+    /// Takes an exclusive lock on <paramref name="resource"/> (at most 255 characters) that the current transaction
+    /// holds until it commits or rolls back. Does nothing on other database providers.
+    /// </summary>
+    /// <param name="createLockFailure">Creates the exception to throw when the lock is not granted in time.</param>
     public static async Task AcquireAsync(
         AppDbContext db,
-        Guid providerId,
+        string resource,
+        Func<AppException> createLockFailure,
         CancellationToken ct)
     {
         if (db.Database.ProviderName != "Microsoft.EntityFrameworkCore.SqlServer")
@@ -41,12 +47,12 @@ internal static class SqlServerApplicationLock
             SELECT @result;
             """;
 
-        DbParameter resource = command.CreateParameter();
-        resource.ParameterName = "@resource";
-        resource.DbType = DbType.String;
-        resource.Size = 255;
-        resource.Value = $"settlement:{providerId:D}";
-        command.Parameters.Add(resource);
+        DbParameter resourceParameter = command.CreateParameter();
+        resourceParameter.ParameterName = "@resource";
+        resourceParameter.DbType = DbType.String;
+        resourceParameter.Size = 255;
+        resourceParameter.Value = resource;
+        command.Parameters.Add(resourceParameter);
 
         DbParameter timeout = command.CreateParameter();
         timeout.ParameterName = "@timeout";
@@ -57,9 +63,7 @@ internal static class SqlServerApplicationLock
         int result = Convert.ToInt32(await command.ExecuteScalarAsync(ct));
         if (result < 0)
         {
-            throw new ConflictException(
-                "Settlement generation is already in progress for this provider.",
-                "settlement_generation_conflict");
+            throw createLockFailure();
         }
     }
 }

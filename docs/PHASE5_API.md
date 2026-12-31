@@ -35,8 +35,20 @@ the title `Active card required` and one of these codes:
 
 The cashier must belong to an active branch for the provider. Confirmation uses
 an idempotency key and atomically records balance deductions, ledger entries,
-and notification data. Replays for the same branch and key return the original
-result.
+and notification data. A retry with the same branch, key and basket returns the
+original result with `200`, including a retry sent while the first call is still
+running: it waits for that call and returns its result. A network retry with the
+same key is therefore safe and never deducts twice.
+
+A `409` from confirm means a genuine conflict:
+
+| `code` | Returned when |
+|---|---|
+| `redemption_confirmation_conflict` | The key already completed a redemption with a different basket, or the database reported a conflicting write |
+| none | The QR was already used with a different key, was cancelled or replaced, or another update to the same balance or QR kept winning |
+
+If the first call is still running after about 15 seconds, the retry returns `503`
+`redemption_confirmation_unavailable` with `Retry-After`. Retry with the same key.
 
 Goods items deduct only `GoodsCredit`. Service items deduct matching
 `ServiceUnits` first and then `ServiceCredit`; neither item type can consume the
@@ -69,7 +81,7 @@ counter, even when they fail.
 | QR unknown, expired, used or cancelled | No |
 | `403` because of the cashier's branch assignment | No |
 | `409` conflict, `429` or `503` | No |
-| Replay of a completed redemption with the same idempotency key | No |
+| Retry of a completed or running redemption with the same idempotency key | No |
 
 The counter belongs to the QR token and includes attempts by every cashier. The
 fifth failed confirm returns `423 Locked` instead of its own error and locks the

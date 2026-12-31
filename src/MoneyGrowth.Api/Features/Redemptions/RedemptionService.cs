@@ -175,13 +175,21 @@ public sealed class RedemptionService(
                     await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
                     CashierContext cashier = await GetCashierContextAsync(cashierUserId, ct);
+
+                    // Calls with the same key run one at a time, so a retry waits for the call in flight and then
+                    // finds its committed redemption instead of a used QR token.
+                    await SqlServerApplicationLock.AcquireAsync(
+                        db,
+                        GetConfirmLockResource(cashier.Branch.Id, request.IdempotencyKey),
+                        ConfirmationUnavailableException,
+                        ct);
                     Redemption? existing = await FindByIdempotencyKeyAsync(
                         cashier.Branch.Id,
                         request.IdempotencyKey,
                         ct);
                     if (existing is not null)
                     {
-                        return (ToRedemptionResponse(existing), (Guid?)null);
+                        return (ToReplayResponse(existing, request), (Guid?)null);
                     }
 
                     RedemptionToken token = await GetUsableTokenAsync(request.Token, ct, tracking: true);
@@ -281,8 +289,13 @@ public sealed class RedemptionService(
             }
             catch (RedemptionBusinessException exception)
             {
-                metrics.RecordRedemptionFailed(GetFailureReason(exception.Title, exception.Message));
                 db.ChangeTracker.Clear();
+                if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                {
+                    return replay;
+                }
+
+                metrics.RecordRedemptionFailed(GetFailureReason(exception.Title, exception.Message));
                 bool locked = await RecordFailedAttemptAsync(tokenHash, ct);
                 if (locked)
                 {
@@ -293,8 +306,34 @@ public sealed class RedemptionService(
 
                 throw new AppException(exception.StatusCode, exception.Title, exception.Message, exception.Code);
             }
+            catch (ServiceUnavailableException)
+            {
+                // The lock was not granted in time: a call with the same key is still running, or has just finished.
+                metrics.RecordConcurrencyConflict();
+                db.ChangeTracker.Clear();
+                if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                {
+                    return replay;
+                }
+
+                if (attempt + 1 == MaximumConcurrencyAttempts)
+                {
+                    metrics.RecordRedemptionFailed("concurrency_conflict");
+                    throw;
+                }
+            }
             catch (AppException exception)
             {
+                // A conflict without a code is a used or cancelled QR token, possibly used by a call with this same key.
+                if (exception is ConflictException { Code: null })
+                {
+                    db.ChangeTracker.Clear();
+                    if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                    {
+                        return replay;
+                    }
+                }
+
                 metrics.RecordRedemptionFailed(GetFailureReason(exception.Title, exception.Message));
                 throw;
             }
@@ -304,6 +343,11 @@ public sealed class RedemptionService(
                 db.ChangeTracker.Clear();
                 if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
+                    if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                    {
+                        return replay;
+                    }
+
                     metrics.RecordRedemptionFailed("concurrency_conflict");
                     throw new ConflictException(
                         "The redemption conflicted with another update. Please scan a new QR token and try again.");
@@ -318,13 +362,15 @@ public sealed class RedemptionService(
                 db.ChangeTracker.Clear();
                 if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
+                    if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                    {
+                        return replay;
+                    }
+
                     metrics.RecordRedemptionFailed("concurrency_conflict");
                     if (DatabaseExceptionClassifier.IsDeadlock(exception))
                     {
-                        throw new ServiceUnavailableException(
-                            "Redemption confirmation is temporarily unavailable. Retry later.",
-                            "redemption_confirmation_unavailable",
-                            1);
+                        throw ConfirmationUnavailableException();
                     }
 
                     throw new ConflictException(
@@ -341,13 +387,15 @@ public sealed class RedemptionService(
                 db.ChangeTracker.Clear();
                 if (attempt + 1 == MaximumConcurrencyAttempts)
                 {
+                    if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
+                    {
+                        return replay;
+                    }
+
                     metrics.RecordRedemptionFailed("concurrency_conflict");
                     if (DatabaseExceptionClassifier.IsDeadlock(exception))
                     {
-                        throw new ServiceUnavailableException(
-                            "Redemption confirmation is temporarily unavailable. Retry later.",
-                            "redemption_confirmation_unavailable",
-                            1);
+                        throw ConfirmationUnavailableException();
                     }
 
                     throw new ConflictException(
@@ -360,13 +408,9 @@ public sealed class RedemptionService(
             catch (DbUpdateException)
             {
                 db.ChangeTracker.Clear();
-                Redemption? existing = await FindByIdempotencyKeyAsync(
-                    await GetBranchIdAsync(cashierUserId, ct),
-                    request.IdempotencyKey,
-                    ct);
-                if (existing is not null)
+                if (await FindCommittedReplayAsync(cashierUserId, request, ct) is { } replay)
                 {
-                    return ToRedemptionResponse(existing);
+                    return replay;
                 }
 
                 throw;
@@ -588,8 +632,49 @@ public sealed class RedemptionService(
         return new CashierContext(membership.Branch, membership.Branch.Provider);
     }
 
-    private async Task<Guid> GetBranchIdAsync(Guid cashierUserId, CancellationToken ct)
-        => (await GetCashierContextAsync(cashierUserId, ct)).Branch.Id;
+    /// <summary>
+    /// After a failed confirm, returns the original result if another call with the same key has committed.
+    /// </summary>
+    private async Task<RedemptionResponse?> FindCommittedReplayAsync(
+        Guid cashierUserId,
+        ConfirmRedemptionRequest request,
+        CancellationToken ct)
+    {
+        CashierContext cashier = await GetCashierContextAsync(cashierUserId, ct);
+        Redemption? existing = await FindByIdempotencyKeyAsync(cashier.Branch.Id, request.IdempotencyKey, ct);
+        return existing is null ? null : ToReplayResponse(existing, request);
+    }
+
+    private static RedemptionResponse ToReplayResponse(Redemption existing, ConfirmRedemptionRequest request)
+    {
+        Dictionary<Guid, int> originalBasket = existing.Lines
+            .GroupBy(line => line.CatalogItemId)
+            .ToDictionary(group => group.Key, group => group.Sum(line => line.Quantity));
+        Dictionary<Guid, int> requestedBasket = request.Items
+            .GroupBy(item => item.CatalogItemId)
+            .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));
+        bool isSameBasket = originalBasket.Count == requestedBasket.Count &&
+            originalBasket.All(item =>
+                requestedBasket.TryGetValue(item.Key, out int quantity) && quantity == item.Value);
+        if (!isSameBasket)
+        {
+            throw new ConflictException(
+                "The idempotency key was already used for a redemption with different items.",
+                "redemption_confirmation_conflict");
+        }
+
+        return ToRedemptionResponse(existing);
+    }
+
+    // The key is hashed because it can be longer than a lock resource name allows.
+    private static string GetConfirmLockResource(Guid branchId, string idempotencyKey)
+        => $"redemption-confirm:{branchId:D}:{HashToken(idempotencyKey)}";
+
+    private static ServiceUnavailableException ConfirmationUnavailableException()
+        => new(
+            "Redemption confirmation is temporarily unavailable. Retry later.",
+            "redemption_confirmation_unavailable",
+            1);
 
     private async Task<Redemption?> FindByIdempotencyKeyAsync(
         Guid branchId,

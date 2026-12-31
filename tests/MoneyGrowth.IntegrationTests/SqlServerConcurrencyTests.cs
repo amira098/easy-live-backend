@@ -95,39 +95,47 @@ public sealed class SqlServerConcurrencyTests
     {
         await using SqlServerTestDatabase database = await SqlServerTestDatabase.CreateAsync();
         using var factory = new SqlServerApiFactory(database.ConnectionString);
-        using RedemptionFixture fixture = await CreateRedemptionFixtureAsync(factory, 100m, 5m);
-        CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
-        const string idempotencyKey = "parallel-idempotency";
-        ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, idempotencyKey);
-        HttpResponseMessage[] responses = await Task.WhenAll(
-            Enumerable.Range(0, 20)
-                .Select(_ => fixture.CashierClient.PostAsJsonAsync(
-                    "/api/provider/redemptions/confirm",
-                    request)));
 
-        Assert.All(responses, response =>
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode));
-        RedemptionResponse[] results = (await Task.WhenAll(
-                responses.Select(response =>
-                    response.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))))
-            .Select(result => result!)
-            .ToArray();
-        Assert.All(results, result => Assert.Equal(results[0].Id, result.Id));
-        Assert.All(results, result => Assert.Equal(idempotencyKey, result.IdempotencyKey));
-
-        using IServiceScope scope = factory.Services.CreateScope();
-        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.Equal(1, await db.Redemptions.CountAsync(item =>
-            item.BranchId == fixture.BranchId &&
-            item.IdempotencyKey == idempotencyKey));
-        Assert.Equal(95m, await db.UserCardBalances
-            .Where(item => item.Id == fixture.BalanceId)
-            .Select(item => item.RemainingAmount)
-            .SingleAsync());
-
-        foreach (HttpResponseMessage response in responses)
+        for (int iteration = 0; iteration < 5; iteration++)
         {
-            response.Dispose();
+            using RedemptionFixture fixture = await CreateRedemptionFixtureAsync(factory, 100m, 5m);
+            CreateRedemptionTokenResponse token = await CreateQrAsync(fixture.UserClient);
+            string idempotencyKey = $"parallel-idempotency-{iteration}";
+            ConfirmRedemptionRequest request = ConfirmRequest(token.Token, fixture.ItemId, idempotencyKey);
+            HttpResponseMessage[] responses = await Task.WhenAll(
+                Enumerable.Range(0, 20)
+                    .Select(_ => fixture.CashierClient.PostAsJsonAsync(
+                        "/api/provider/redemptions/confirm",
+                        request)));
+
+            string diagnostics = $"iteration {iteration}: {await DescribeResponsesAsync(responses)}";
+            Assert.True(
+                responses.All(response => response.StatusCode == HttpStatusCode.OK),
+                diagnostics);
+            RedemptionResponse[] results = (await Task.WhenAll(
+                    responses.Select(response =>
+                        response.Content.ReadFromJsonAsync<RedemptionResponse>(JsonOptions))))
+                .Select(result => result!)
+                .ToArray();
+            Guid redemptionId = results[0].Id;
+            Assert.All(results, result => Assert.Equal(redemptionId, result.Id));
+            Assert.All(results, result => Assert.Equal(idempotencyKey, result.IdempotencyKey));
+            await AssertDeductedOnceAsync(factory, fixture, redemptionId);
+
+            using HttpResponseMessage differentBasket = await fixture.CashierClient.PostAsJsonAsync(
+                "/api/provider/redemptions/confirm",
+                request with { Items = [new RedemptionItemRequest(fixture.ItemId, 2)] });
+            string differentBasketBody = await differentBasket.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.Conflict, differentBasket.StatusCode);
+            Assert.Equal(
+                "redemption_confirmation_conflict",
+                ReadProblemDetail(differentBasketBody, "code"));
+            await AssertDeductedOnceAsync(factory, fixture, redemptionId);
+
+            foreach (HttpResponseMessage response in responses)
+            {
+                response.Dispose();
+            }
         }
     }
 
@@ -374,6 +382,28 @@ public sealed class SqlServerConcurrencyTests
         Assert.True(remaining >= 0m);
         adjustment.Dispose();
         redemption.Dispose();
+    }
+
+    private static async Task AssertDeductedOnceAsync(
+        SqlServerApiFactory factory,
+        RedemptionFixture fixture,
+        Guid redemptionId)
+    {
+        using IServiceScope scope = factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Redemption redemption = await db.Redemptions
+            .SingleAsync(item => item.BranchId == fixture.BranchId);
+        Assert.Equal(redemptionId, redemption.Id);
+        LedgerEntry entry = await db.LedgerEntries
+            .SingleAsync(item => item.UserCardBalanceId == fixture.BalanceId);
+        Assert.Equal("Redemption", entry.ReferenceType);
+        Assert.Equal(redemptionId, entry.ReferenceId);
+        Assert.Equal(-5m, entry.Amount);
+        Assert.Equal(95m, entry.BalanceAfter);
+        Assert.Equal(95m, await db.UserCardBalances
+            .Where(item => item.Id == fixture.BalanceId)
+            .Select(item => item.RemainingAmount)
+            .SingleAsync());
     }
 
     private static async Task<RedemptionFixture> CreateRedemptionFixtureAsync(

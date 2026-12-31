@@ -37,7 +37,13 @@ public sealed class SettlementService(
             {
                 return await db.ExecuteInExecutionStrategyTransactionAsync(async () =>
                 {
-                    await SqlServerApplicationLock.AcquireAsync(db, request.ProviderId, ct);
+                    await SqlServerApplicationLock.AcquireAsync(
+                        db,
+                        $"settlement:{request.ProviderId:D}",
+                        () => new ConflictException(
+                            "Settlement generation is already in progress for this provider.",
+                            "settlement_generation_conflict"),
+                        ct);
 
                     Provider? provider = await db.Providers.AsNoTracking()
                         .FirstOrDefaultAsync(item => item.Id == request.ProviderId, ct);
